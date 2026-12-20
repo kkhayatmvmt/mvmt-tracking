@@ -11,6 +11,7 @@ import {
   weekStartOf, weekDates, fmtTime, fmtRange, fmtDate, timeOptions, uid, esc, download, parse,
 } from './util.js';
 import { onlineUrl, sameClient } from './online.js';
+import { CLIENT_COLORS, clientColor, nextColor, missingColorOps } from './colors.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 // Some embedded previews block pop-up questions; the sample-data page skips them.
@@ -34,11 +35,21 @@ const ui = {
    Rendering
    ========================================================= */
 
+let filling = false;
+function fillColors() {
+  if (filling) return;
+  const ops = missingColorOps(all('clients'));
+  if (!ops.length) return;
+  filling = true;
+  queueMicrotask(() => { commit(ops); filling = false; });
+}
+
 function render() {
   clearCache();
   document.body.classList.toggle('is-phone', isPhone());
   const gated = sync.mode === 'cloud' && (sync.state === 'signedout' || (sync.state === 'loading' && !sync.user));
   document.body.classList.toggle('gated', gated);
+  if (!gated && sync.state !== 'loading') fillColors();
   renderTop();
   const main = $('#view');
   const keep = main.scrollTop;
@@ -139,7 +150,7 @@ function signInView() {
 
 const ppm = () => (isPhone() ? 1.6 : 1.55); // pixels per minute (60 min ≈ 93 px)
 
-const LEGEND = [['var(--c-pt)', '1-on-1'], ['var(--c-group)', 'Group'], ['var(--c-work)', 'Meeting'], ['var(--c-personal)', 'Personal'], ['var(--c-one)', '1 Left', 'one'], ['var(--c-zero)', '0 Left', 'zero']];
+const LEGEND = [['conic-gradient(#114A39 0 25%, #8F3F1F 0 50%, #4E6E96 0 75%, #9C7420 0)', 'Clients'], ['var(--c-group)', 'Group'], ['var(--c-work)', 'Meeting'], ['var(--c-personal)', 'Personal'], ['var(--c-one)', '1 Left', 'one'], ['var(--c-zero)', '0 Left', 'zero']];
 
 function scheduleView() {
   const dates = weekDates(ui.weekStart);
@@ -211,6 +222,7 @@ function occLook(ev, date) {
   let badge = null; let foot = ev.note || CATS[ev.category].short; let status = null; let alert = '';
   if (ev.category === 'pt') {
     title = clientName(ev.clientId);
+    color = clientColor(db.clients.get(ev.clientId));
     const cs = clientState(ev.clientId);
     const log = clientSlotLog(ev.clientId, ev.id, date);
     if (log) {
@@ -221,8 +233,8 @@ function occLook(ev, date) {
       if (log.status === 'late') color = 'var(--c-zero)';
     } else {
       if (cs.pkg) badge = `${Math.min(cs.stats.used + 1, cs.pkg.size)}/${cs.pkg.size}`;
-      if (cs.alert === 'one') { color = 'var(--c-one)'; alert = 'one'; foot = '⚠ 1 LEFT • TELL FINISHING'; }
-      if (cs.alert === 'zero') { color = 'var(--c-zero)'; alert = 'zero'; foot = '⚠ 0 LEFT • RENEWAL DUE'; badge = 'DONE'; }
+      if (cs.alert === 'one') { alert = 'one'; foot = '⚠ 1 LEFT • TELL FINISHING'; }
+      if (cs.alert === 'zero') { alert = 'zero'; foot = '⚠ 0 LEFT • RENEWAL DUE'; badge = 'DONE'; }
       if (cs.alert === 'none') foot = 'No package';
       if (state === 'pending') status = { text: 'PENDING', kind: 'pending' };
     }
@@ -329,7 +341,7 @@ function cardHtml(c) {
   const banner = s.alert === 'one' ? '<div class="c-banner">Remind at next session — package finishing</div>'
     : s.alert === 'zero' ? '<div class="c-banner">Finished · Renewal due</div>' : '';
   return `<button class="card a-${s.alert}" data-act="openClient" data-id="${c.id}">
-    <div class="c-top"><span class="c-name">${esc(c.name)}${onlineUrl(c) ? ' <span class="c-online-dot" title="Has an online profile">↗</span>' : ''}</span><span class="c-meta">${meta}</span></div>
+    <div class="c-top"><span class="c-name"><i class="c-dot" style="background:${clientColor(c)}"></i>${esc(c.name)}${onlineUrl(c) ? ' <span class="c-online-dot" title="Has an online profile">↗</span>' : ''}</span><span class="c-meta">${meta}</span></div>
     <div class="c-count">${count}</div>${foot}${banner}</button>`;
 }
 
@@ -543,7 +555,7 @@ SHEETS.client = {
     }
     const past = packagesOf(c.id).filter((p) => p.status === 'archived');
     const ou = onlineUrl(c);
-    return `${head(ou ? `<a class="c-online" href="${esc(ou)}" target="_blank" rel="noopener" title="Open online profile">${esc(c.name)} ↗</a>` : esc(c.name), `${c.type === 'group' ? 'Group' : '1-on-1'} client${c.active === false ? ' · archived' : ''}`)}
+    return `${head(`<i class="c-dot" style="background:${clientColor(c)}"></i>` + (ou ? `<a class="c-online" href="${esc(ou)}" target="_blank" rel="noopener" title="Open online profile">${esc(c.name)} ↗</a>` : esc(c.name)), `${c.type === 'group' ? 'Group' : '1-on-1'} client${c.active === false ? ' · archived' : ''}`)}
       ${alertBanner(cs)}
       <div class="actions">
         <button class="btn btn-ink" data-act="newPackage" data-id="${c.id}">+ New Package</button>
@@ -654,6 +666,12 @@ SHEETS.editClient = {
     return `${head('Edit client')}
       <label class="lbl">Name<input type="text" data-bind="name" value="${esc(S.name)}"></label>
       <label class="lbl">Online profile link<input type="url" data-bind="onlineUrl" value="${esc(S.onlineUrl || '')}" placeholder="${esc(onlineUrl({ name: S.name }) || 'https://my.getmvmt.com/coach#client/…')}"></label>
+      <div class="lbl">Colour</div>
+      <div class="swatches">${CLIENT_COLORS.map((x) => {
+        const who = all('clients').filter((o) => o.id !== c.id && o.color === x).map((o) => o.name.split(' ')[0]);
+        return `<button class="sw ${S.color === x ? 'on' : ''}" style="--c:${x}" data-act="setField" data-k="color" data-v="${x}" title="${esc(who.length ? `Also: ${who.join(', ')}` : 'Free')}" aria-label="Colour ${x}">${who.length ? '<em></em>' : ''}</button>`;
+      }).join('')}</div>
+      <div class="sw-note">A small dot = another client already has this colour.</div>
       <div class="lbl">Type</div>
       <div class="seg"><button class="${S.type === 'pt' ? 'on' : ''}" data-act="setField" data-k="type" data-v="pt">1-on-1 (In-Person)</button>
         <button class="${S.type === 'group' ? 'on' : ''}" data-act="setField" data-k="type" data-v="group">Group</button></div>
@@ -673,7 +691,7 @@ SHEETS.pending = {
     return `${head('Sessions to log', 'Past sessions this week with no log yet')}
       ${list.length ? `<div class="plist">${list.map(({ ev, date }) => {
         const name = ev.category === 'pt' ? clientName(ev.clientId) : ev.title || 'Group Class';
-        return `<button class="arow st-pending" style="--c:${CATS[ev.category].color}" data-act="occ" data-id="${ev.id}" data-date="${date}">
+        return `<button class="arow st-pending" style="--c:${ev.category === 'pt' ? clientColor(db.clients.get(ev.clientId)) : CATS[ev.category].color}" data-act="occ" data-id="${ev.id}" data-date="${date}">
           <span class="at">${DAY_SHORT[colOf(date)]}<small>${fmtTime(ev.start, true)}</small></span>
           <span class="an">${esc(name)}<small>${CATS[ev.category].short}</small></span><span class="as">LOG ›</span></button>`;
       }).join('')}</div>` : '<div class="empty">All caught up.</div>'}`;
@@ -709,7 +727,7 @@ SHEETS.sync = {
       </div>
       <p class="hint">Backup saves everything to one file. Import replaces all current data with a backup file (you can undo for 5 seconds). CSV is the full session log for Excel / Sheets.</p>
       ${cloud && sync.user ? '<div class="danger-row"><button class="btn" data-act="signOut">Sign out</button></div>' : ''}
-      <p class="hint ver">mvmt tracking v1.3</p>`;
+      <p class="hint ver">mvmt tracking v1.4</p>`;
   },
 };
 
@@ -879,7 +897,7 @@ const ACT = {
   saveClient() {
     const S = topSheet().S;
     if (!S.name.trim()) { S.err = 'Enter a name.'; renderSheet(); return; }
-    const c = { id: uid(), name: S.name.trim(), type: S.type, active: true, createdAt: Date.now() };
+    const c = { id: uid(), name: S.name.trim(), type: S.type, active: true, color: nextColor(all('clients')), createdAt: Date.now() };
     const ops = [{ put: 'clients', obj: c }];
     if (+S.size) ops.push({ put: 'packages', obj: newPkg(c.id, S) });
     const undo = commit(ops);
@@ -890,11 +908,11 @@ const ACT = {
     if (topSheet()?.kind === 'client' && topSheet().S.id === d.id) return;
     openSheet('client', { id: d.id });
   },
-  editClient(d) { const c = db.clients.get(d.id); openSheet('editClient', { id: c.id, name: c.name, type: c.type, onlineUrl: c.onlineUrl || '' }); },
+  editClient(d) { const c = db.clients.get(d.id); openSheet('editClient', { id: c.id, name: c.name, type: c.type, onlineUrl: c.onlineUrl || '', color: c.color || '' }); },
   saveEditClient() {
     const S = topSheet().S; const c = db.clients.get(S.id);
     if (!S.name.trim()) return;
-    const undo = commit([{ put: 'clients', obj: { ...c, name: S.name.trim(), type: S.type, onlineUrl: (S.onlineUrl || '').trim() } }]);
+    const undo = commit([{ put: 'clients', obj: { ...c, name: S.name.trim(), type: S.type, onlineUrl: (S.onlineUrl || '').trim(), ...(S.color ? { color: S.color } : {}) } }]);
     closeSheet(); toast('Client saved', undo);
   },
   archiveClient() {
@@ -1008,7 +1026,7 @@ function saveEvent(S) {
   if (S.category === 'pt') {
     if (clientId === '__new') {
       if (!S.newClient?.trim()) { S.err = 'Type the new client’s name.'; renderSheet(); return; }
-      const c = { id: uid(), name: S.newClient.trim(), type: 'pt', active: true, createdAt: Date.now() };
+      const c = { id: uid(), name: S.newClient.trim(), type: 'pt', active: true, color: nextColor(all('clients')), createdAt: Date.now() };
       ops.push({ put: 'clients', obj: c }); clientId = c.id;
     }
     if (!clientId) { S.err = 'Choose a client.'; renderSheet(); return; }
@@ -1120,7 +1138,7 @@ function mergeSchedule(data) {
   for (const c of data.clients || []) {
     const found = clients.find((x) => sameClient(x.name, c.name));
     if (found) { ids[c.name] = found.id; continue; }
-    const obj = { id: uid(), name: c.name, type: c.type || 'pt', active: true, createdAt: Date.now(), ...(c.onlineUrl ? { onlineUrl: c.onlineUrl } : {}) };
+    const obj = { id: uid(), name: c.name, type: c.type || 'pt', active: true, color: nextColor(clients), createdAt: Date.now(), ...(c.onlineUrl ? { onlineUrl: c.onlineUrl } : {}) };
     ids[c.name] = obj.id; clients.push(obj); ops.push({ put: 'clients', obj }); newClients += 1;
   }
   const events = clean ? [] : all('events');

@@ -9,7 +9,7 @@ export const COLLS = ['clients', 'packages', 'events', 'logs'];
 export const db = { clients: new Map(), packages: new Map(), events: new Map(), logs: new Map() };
 
 /** mode: 'local' | 'cloud'. state: 'local' | 'loading' | 'synced' | 'saving' | 'offline' | 'signedout' */
-export const sync = { mode: firebaseConfig ? 'cloud' : 'local', state: 'loading', user: null, error: '' };
+export const sync = { mode: firebaseConfig && !window.MVMT_DEMO ? 'cloud' : 'local', state: 'loading', user: null, error: '' };
 
 const listeners = new Set();
 export const onChange = (fn) => listeners.add(fn);

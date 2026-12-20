@@ -6,7 +6,14 @@
 // See README.md, Part B, for where to copy this from. These values are not secret:
 // your data is protected by the Firestore rules in firestore.rules, not by hiding this file.
 
-export const firebaseConfig = null;
+export const firebaseConfig = {
+  apiKey: "AIzaSyCfTKSV8uQawz3092zayDXIeazkzealIzU",
+  authDomain: "mvmt-tracking.firebaseapp.com",
+  projectId: "mvmt-tracking",
+  storageBucket: "mvmt-tracking.firebasestorage.app",
+  messagingSenderId: "495669286156",
+  appId: "1:495669286156:web:802f9e38cfc24a24db6529"
+};
 
 /* Example of what it looks like once filled in:
 export const firebaseConfig = {

@@ -1,6 +1,6 @@
 // mvmt tracking service worker: app works offline; updates arrive on the next open.
 // Bump VERSION whenever you upload new app files.
-const VERSION = 'mvmt-tracking-v15';
+const VERSION = 'mvmt-tracking-v16';
 const SHELL = [
   './', './index.html', './styles.css', './manifest.webmanifest', './firebase-config.js',
   './js/app.js', './js/online.js', './js/colors.js', './js/store.js', './js/logic.js', './js/util.js',

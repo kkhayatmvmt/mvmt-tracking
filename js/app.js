@@ -681,6 +681,16 @@ SHEETS.pending = {
 };
 
 /* ---------- Sync & data ---------- */
+SHEETS.paste = {
+  render(S) {
+    return `${head('Paste data')}
+      <p class="hint">Paste a backup or schedule text you were sent (it starts with <b>{</b>), then tap Import.</p>
+      <textarea class="paste-box" data-bind="text" rows="9" placeholder="{ … }">${esc(S.text || '')}</textarea>
+      ${S.err ? `<p class="err">${esc(S.err)}</p>` : ''}
+      <button class="btn btn-ink btn-wide btn-lg" data-act="doPaste">Import</button>`;
+  },
+};
+
 SHEETS.sync = {
   render() {
     const cloud = sync.mode === 'cloud';
@@ -694,11 +704,12 @@ SHEETS.sync = {
       <div class="datagrid">
         <button class="btn" data-act="backup">⤓ JSON Backup</button>
         <button class="btn" data-act="importJson">⤒ JSON Import</button>
+        <button class="btn" data-act="pasteData">📋 Paste data</button>
         <button class="btn" data-act="csv">⤓ CSV Export</button>
       </div>
       <p class="hint">Backup saves everything to one file. Import replaces all current data with a backup file (you can undo for 5 seconds). CSV is the full session log for Excel / Sheets.</p>
       ${cloud && sync.user ? '<div class="danger-row"><button class="btn" data-act="signOut">Sign out</button></div>' : ''}
-      <p class="hint ver">mvmt tracking v1.1</p>`;
+      <p class="hint ver">mvmt tracking v1.2</p>`;
   },
 };
 
@@ -969,6 +980,13 @@ const ACT = {
     toast('Backup saved');
   },
   importJson() { $('#importFile').click(); },
+  pasteData() { openSheet('paste', { text: '' }); },
+  doPaste() {
+    const S = topSheet().S;
+    let data;
+    try { data = JSON.parse((S.text || '').trim()); } catch { S.err = 'That text is not complete. Copy all of it, from the first { to the last }.'; renderSheet(); return; }
+    try { importData(data); } catch (err) { S.err = err.message; renderSheet(); }
+  },
   csv() { download(`mvmt-tracking-sessions-${today()}.csv`, buildCsv(), 'text/csv;charset=utf-8'); toast('CSV exported'); },
 
   /* --- sign in --- */
@@ -1084,16 +1102,28 @@ document.addEventListener('submit', (e) => {
 
 // A schedule file ("merge": true) only ADDS: clients matched by name are kept, a weekly slot is skipped if
 // that client already has one on the same day and time. Nothing is deleted or changed.
+function importData(data) {
+  if (data && data.merge === true) { mergeSchedule(data); return; }
+  if (!data || !['clients', 'packages', 'events', 'logs'].every((k) => Array.isArray(data[k]))) throw new Error('Not an mvmt tracking backup');
+  if (!ask(`Replace ALL current data with this backup?\n\n${data.clients.length} clients · ${data.packages.length} packages · ${data.events.length} bookings · ${data.logs.length} sessions`)) return;
+  const undo = replaceAll(data);
+  closeSheet(true);
+  toast('Backup imported', undo);
+}
+
+// "clean": true = start fresh: everything now in the app is removed first, then the schedule is added.
 function mergeSchedule(data) {
   const ops = []; const ids = {}; let newClients = 0, newSlots = 0, kept = 0;
-  const clients = all('clients');
+  const clean = data.clean === true;
+  if (clean) ['clients', 'packages', 'events', 'logs'].forEach((c) => all(c).forEach((o) => ops.push({ del: c, id: o.id })));
+  const clients = clean ? [] : all('clients');
   for (const c of data.clients || []) {
     const found = clients.find((x) => sameClient(x.name, c.name));
     if (found) { ids[c.name] = found.id; continue; }
     const obj = { id: uid(), name: c.name, type: c.type || 'pt', active: true, createdAt: Date.now(), ...(c.onlineUrl ? { onlineUrl: c.onlineUrl } : {}) };
     ids[c.name] = obj.id; clients.push(obj); ops.push({ put: 'clients', obj }); newClients += 1;
   }
-  const events = all('events');
+  const events = clean ? [] : all('events');
   for (const s of data.slots || []) {
     const clientId = ids[s.client];
     if (!clientId) continue;
@@ -1103,8 +1133,11 @@ function mergeSchedule(data) {
       startDate: s.startDate || today(), skips: [], title: '', note: '', attendees: [], createdAt: Date.now() };
     events.push(obj); ops.push({ put: 'events', obj }); newSlots += 1;
   }
-  if (!ops.length) { toast(`Nothing new: all ${kept} slots are already in.`); return; }
-  if (!ask(`Add this schedule?\n\n${newClients} new clients · ${newSlots} new weekly slots${kept ? ` · ${kept} already there (skipped)` : ''}\n\nNothing you have now is deleted or changed.`)) return;
+  if (!newClients && !newSlots && !clean) { toast(`Nothing new: all ${kept} slots are already in.`); return; }
+  const msg = clean
+    ? `Start fresh with this schedule?\n\nEverything in the app now is removed, then ${newClients} clients and ${newSlots} weekly slots are added.`
+    : `Add this schedule?\n\n${newClients} new clients · ${newSlots} new weekly slots${kept ? ` · ${kept} already there (skipped)` : ''}\n\nNothing you have now is deleted or changed.`;
+  if (!ask(msg)) return;
   const undo = commit(ops);
   closeSheet(true);
   toast(`Added ${newClients} clients and ${newSlots} weekly slots`, undo);
@@ -1114,13 +1147,7 @@ $('#importFile').addEventListener('change', async (e) => {
   const file = e.target.files[0]; e.target.value = '';
   if (!file) return;
   try {
-    const data = JSON.parse(await file.text());
-    if (data.merge === true) { mergeSchedule(data); return; }
-    if (!['clients', 'packages', 'events', 'logs'].every((k) => Array.isArray(data[k]))) throw new Error('Not an mvmt tracking backup');
-    if (!ask(`Replace ALL current data with this backup?\n\n${data.clients.length} clients · ${data.packages.length} packages · ${data.events.length} bookings · ${data.logs.length} sessions`)) return;
-    const undo = replaceAll(data);
-    closeSheet(true);
-    toast('Backup imported', undo);
+    importData(JSON.parse(await file.text()));
   } catch (err) { toast(`Import failed: ${esc(err.message)}`, null, 't-late'); }
 });
 

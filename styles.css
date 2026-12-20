@@ -595,3 +595,4 @@ body.gated .tabs, body.gated .alerts, body.gated .add-btn, body.gated .bottom { 
 .c-online { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
 .c-online-dot { font-size: .8em; opacity: .55; }
 a.btn { text-decoration: none; color: inherit; display: inline-flex; align-items: center; justify-content: center; }
+.paste-box { width: 100%; box-sizing: border-box; font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace; padding: 10px; border-radius: 10px; border: 1px solid var(--line, #ddd); background: transparent; color: inherit; margin: 6px 0 12px; resize: vertical; }

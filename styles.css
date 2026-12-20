@@ -665,3 +665,6 @@ a.btn { text-decoration: none; color: inherit; display: inline-flex; align-items
 .h-paused { margin: 0 0 10px; padding: 9px 12px; border-radius: 10px; background: var(--soft); font-size: 13.5px; color: var(--ink-2); }
 .hc-guess { background: var(--soft); border: 1px dashed var(--line); }
 @media (max-width: 520px) { .sizes { grid-template-columns: repeat(3, 1fr); } }
+/* Rescheduled / coach-cancelled: faded so the slot reads as not happening */
+.blk.st-resched, .arow.st-resched, .blk.st-coach, .arow.st-coach { opacity: .4; filter: saturate(.35); }
+.blk.st-resched:hover, .blk.st-coach:hover { opacity: .65; }

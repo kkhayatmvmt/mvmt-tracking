@@ -125,7 +125,10 @@ export function occState(ev, date) {
 /** Past, unlogged training slots in the given week (up to now). */
 export function pendingInWeek(dates) {
   const out = [];
-  dates.forEach((d) => eventsOn(d).forEach((ev) => { if (occState(ev, d) === 'pending') out.push({ ev, date: d }); }));
+  dates.forEach((d) => eventsOn(d).forEach((ev) => {
+    if (ev.category === 'pt' && db.clients.get(ev.clientId)?.paused) return; // paused: not chased
+    if (occState(ev, d) === 'pending') out.push({ ev, date: d });
+  }));
   return out;
 }
 
@@ -207,18 +210,28 @@ export function lastSeen(clientId) {
  */
 export function clientHistory(clientId, from) {
   const t = today(); const now = nowMin();
+  const paused = !!db.clients.get(clientId)?.paused;
   const logs = (logIndex().byClient.get(clientId) || []).filter((l) => !from || l.date >= from);
   const rows = logs.map((l) => ({ kind: 'log', log: l, date: l.date, start: l.eventId ? db.events.get(l.eventId)?.start ?? 0 : 0 }));
   const evs = all('events').filter((e) => isTraining(e) && regulars(e).includes(clientId));
-  const starts = evs.map((e) => (e.recurring ? e.startDate : e.date)).filter(Boolean).sort();
+  // Before the schedule was entered, suggest the same weekly slots from the day after the last session on paper.
+  const pk = activePackage(clientId);
+  const sugFrom = !paused && pk?.lastBefore ? addDays(pk.lastBefore, 1) : null;
+  const starts = evs.map((e) => (e.recurring ? e.startDate : e.date)).filter(Boolean);
+  if (sugFrom) starts.push(sugFrom);
+  starts.sort();
   let d = from && (!starts[0] || from > starts[0]) ? from : starts[0];
-  for (let i = 0; d && d <= t && i < 1500; i++, d = addDays(d, 1)) {
+  for (let i = 0; !paused && d && d <= t && i < 1500; i++, d = addDays(d, 1)) {
     if (isFriday(d)) continue;
     evs.forEach((ev) => {
-      if (!occursOn(ev, d)) return;
+      let guess = false;
+      if (!occursOn(ev, d)) {
+        if (!(sugFrom && ev.recurring && d >= sugFrom && ev.startDate && d < ev.startDate && colOf(d) === ev.day)) return;
+        guess = true;
+      }
       if (d === t && ev.start + ev.duration > now) return;
       if (clientSlotLog(clientId, ev.id, d)) return;
-      rows.push({ kind: 'open', ev, date: d, start: ev.start });
+      rows.push({ kind: 'open', ev, date: d, start: ev.start, guess });
     });
   }
   packagesOf(clientId).forEach((p) => { if (p.startDate && (!from || p.startDate >= from)) rows.push({ kind: 'pkg', pkg: p, date: p.startDate, start: -1 }); });

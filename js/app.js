@@ -339,7 +339,8 @@ function cardHtml(c) {
     foot = `<div class="c-foot"><span>${paid}</span><span>${last}</span></div>`;
   }
   const seen = lastSeen(c.id); const quietDays = seen ? daysAgo(seen) : 0;
-  if (quietDays >= 10 && (s.pkg ? s.left > 0 : clientSlots(c.id).length)) foot += `<div class="c-quiet">No session in ${quietDays} days</div>`;
+  if (c.paused) foot += `<div class="c-paused">⏸ Paused${c.pausedAt ? ` since ${fmtDate(c.pausedAt)}` : ''}</div>`;
+  else if (quietDays >= 10 && (s.pkg ? s.left > 0 : clientSlots(c.id).length)) foot += `<div class="c-quiet">No session in ${quietDays} days</div>`;
   const banner = s.alert === 'one' ? '<div class="c-banner">Remind at next session — package finishing</div>'
     : s.alert === 'zero' ? '<div class="c-banner">Finished · Renewal due</div>' : '';
   return `<button class="card a-${s.alert}" data-act="openClient" data-id="${c.id}">
@@ -563,6 +564,7 @@ SHEETS.client = {
         <button class="btn btn-ink" data-act="newPackage" data-id="${c.id}">+ New Package</button>
         ${pk ? `<button class="btn" data-act="manualLog" data-id="${c.id}">+ Log session</button>` : ''}
         <button class="btn" data-act="editClient" data-id="${c.id}">Edit client</button>
+        <button class="btn" data-act="togglePause" data-id="${c.id}">${c.paused ? '▶ Resume' : '⏸ Pause'}</button>
         ${ou ? `<a class="btn" href="${esc(ou)}" target="_blank" rel="noopener">Online profile ↗</a>` : ''}
       </div>
       ${current}
@@ -582,8 +584,8 @@ function sessionsList(cid, S) {
   const weeks = S.weeks ?? 2;
   const from = weeks ? addDays(today(), -weeks * 7 + 1) : null;
   const rows = clientHistory(cid, from);
-  const n = { attended: 0, late: 0, resched: 0, coach: 0, open: 0 };
-  rows.forEach((r) => { if (r.kind === 'log') n[r.log.status] = (n[r.log.status] || 0) + 1; if (r.kind === 'open') n.open += 1; });
+  const n = { attended: 0, late: 0, resched: 0, coach: 0, open: 0, guess: 0 };
+  rows.forEach((r) => { if (r.kind === 'log') n[r.log.status] = (n[r.log.status] || 0) + 1; if (r.kind === 'open') n[r.guess ? 'guess' : 'open'] += 1; });
   const logDates = rows.filter((r) => r.kind !== 'pkg').map((r) => r.date).sort();
   const spanDays = weeks ? weeks * 7 : (logDates.length ? daysAgo(logDates[0]) + 1 : 7);
   const perWeek = (n.attended / Math.max(spanDays / 7, 1)).toFixed(1);
@@ -596,7 +598,7 @@ function sessionsList(cid, S) {
     if (r.kind === 'open') {
       const b = (st, icon, label) => `<button class="qb qb-${st}" data-act="quickLog" data-e="${r.ev.id}" data-d="${r.date}" data-s="${st}" aria-label="${label}">${icon}</button>`;
       return `<div class="h-row h-open"><span class="h-date">${fmtDate(r.date, { weekday: true })}<small>${fmtTime(r.ev.start)}</small></span>
-        <span class="h-mid"><span class="h-tag">Not logged</span></span>
+        <span class="h-mid"><span class="h-tag">${r.guess ? 'Happened?' : 'Not logged'}</span>${r.guess ? '<span class="h-note">From the weekly times</span>' : ''}</span>
         <span class="h-q">${b('attended', '✓', 'Attended')}${b('late', '✕', 'Late cancel')}${b('resched', '↻', 'Free reschedule')}${b('coach', '⊘', 'Coach cancel')}</span></div>`;
     }
     const l = r.log; const ev = l.eventId ? db.events.get(l.eventId) : null;
@@ -606,7 +608,8 @@ function sessionsList(cid, S) {
   }).join('') || '<div class="r-empty">Nothing in this period.</div>';
   const chip = (k, label) => (n[k] ? `<span class="hc hc-${k}"><b>${n[k]}</b> ${label}</span>` : '');
   return `<h3 class="sec">Sessions · ${weeks ? `last ${weeks} weeks` : 'all'}</h3>
-    <div class="h-counts"><span class="hc"><b>${perWeek}</b> a week</span>${chip('attended', 'attended')}${chip('late', 'late cancel')}${chip('resched', 'rescheduled')}${chip('coach', 'coach cancel')}${chip('open', 'not logged')}</div>
+    <div class="h-counts"><span class="hc"><b>${perWeek}</b> a week</span>${chip('attended', 'attended')}${chip('late', 'late cancel')}${chip('resched', 'rescheduled')}${chip('coach', 'coach cancel')}${chip('open', 'not logged')}${chip('guess', 'to confirm')}</div>
+    ${db.clients.get(cid)?.paused ? '<div class="h-paused">Paused — no sessions suggested or flagged. <button class="link" data-act="togglePause" data-id="' + cid + '">Resume</button></div>' : ''}
     <div class="h-list">${list}</div>
     <div class="h-actions">
       <button class="btn" data-act="manualLog" data-id="${cid}">+ Add session</button>
@@ -774,7 +777,7 @@ SHEETS.sync = {
       </div>
       <p class="hint">Backup saves everything to one file. Import replaces all current data with a backup file (you can undo for 5 seconds). CSV is the full session log for Excel / Sheets.</p>
       ${cloud && sync.user ? '<div class="danger-row"><button class="btn" data-act="signOut">Sign out</button></div>' : ''}
-      <p class="hint ver">mvmt tracking v1.7</p>`;
+      <p class="hint ver">mvmt tracking v1.8</p>`;
   },
 };
 
@@ -1028,6 +1031,12 @@ const ACT = {
     toast(`${STATUS[d.s].icon} ${STATUS[d.s].label} · ${esc(clientName(S.clientId))}${seqText(obj)}`, undo, `t-${d.s}`);
   },
   editLog(d) { openSheet('editLog', { id: d.id }); },
+  togglePause(d) {
+    const c = db.clients.get(d.id);
+    const obj = c.paused ? { ...c, paused: false, pausedAt: null } : { ...c, paused: true, pausedAt: today() };
+    const undo = commit([{ put: 'clients', obj }]);
+    toast(obj.paused ? `⏸ ${esc(c.name)} paused` : `▶ ${esc(c.name)} resumed`, undo);
+  },
   moreWeeks() { const S = topSheet().S; S.weeks = (S.weeks ?? 2) + 2; renderSheet(); },
   allWeeks() { topSheet().S.weeks = 0; renderSheet(); },
   lessWeeks() { topSheet().S.weeks = 2; renderSheet(); },

@@ -1,6 +1,6 @@
 // mvmt tracking service worker: app works offline; updates arrive on the next open.
 // Bump VERSION whenever you upload new app files.
-const VERSION = 'mvmt-tracking-v8';
+const VERSION = 'mvmt-tracking-v9';
 const SHELL = [
   './', './index.html', './styles.css', './manifest.webmanifest', './firebase-config.js',
   './js/app.js', './js/online.js', './js/store.js', './js/logic.js', './js/util.js',
@@ -30,7 +30,8 @@ self.addEventListener('fetch', (e) => {
   }
   // App files — network first so updates show up, cache when offline.
   if (url.origin === location.origin) {
-    e.respondWith(fetch(req).then((res) => {
+    // no-cache: always ask GitHub if the file changed (GitHub otherwise lets devices keep old copies for 10 min)
+    e.respondWith(fetch(req, { cache: 'no-cache' }).then((res) => {
       if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); }
       return res;
     }).catch(() => caches.match(req, { ignoreSearch: true }).then((hit) => hit || caches.match('./index.html'))));

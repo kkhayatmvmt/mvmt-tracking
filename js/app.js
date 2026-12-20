@@ -620,6 +620,9 @@ SHEETS.pkg = {
       <div class="seg"><button class="${S.type === 'pt' ? 'on' : ''}" data-act="setField" data-k="type" data-v="pt">1-on-1 (In-Person)</button>
         <button class="${S.type === 'group' ? 'on' : ''}" data-act="setField" data-k="type" data-v="group">Group</button></div>
       ${packageFields(S, false)}
+      <div class="lbl">Sessions already done</div>
+      <div class="stepper"><button data-act="stepDone" data-v="-1" aria-label="One less">−</button><b>${+S.done || 0}</b><button data-act="stepDone" data-v="1" aria-label="One more">+</button>
+        <span class="muted">${+S.size ? `of ${S.size} · ${Math.max(+S.size - (+S.done || 0), 0)} left` : ''}</span></div>
       ${note}
       ${S.err ? `<p class="err">${esc(S.err)}</p>` : ''}
       <button class="btn btn-ink btn-wide btn-lg" data-act="savePackage">${S.editId ? 'Save package' : 'Start package'}</button>
@@ -727,7 +730,7 @@ SHEETS.sync = {
       </div>
       <p class="hint">Backup saves everything to one file. Import replaces all current data with a backup file (you can undo for 5 seconds). CSV is the full session log for Excel / Sheets.</p>
       ${cloud && sync.user ? '<div class="danger-row"><button class="btn" data-act="signOut">Sign out</button></div>' : ''}
-      <p class="hint ver">mvmt tracking v1.5</p>`;
+      <p class="hint ver">mvmt tracking v1.6</p>`;
   },
 };
 
@@ -935,24 +938,25 @@ const ACT = {
   },
   newPackage(d) {
     const c = db.clients.get(d.id); const cur = activePackage(d.id);
-    openSheet('pkg', { clientId: d.id, type: cur?.type || c.type, size: cur?.size || 8, paid: false, datePaid: today() });
+    openSheet('pkg', { clientId: d.id, type: cur?.type || c.type, size: cur?.size || 8, paid: false, datePaid: today(), done: 0 });
   },
   editPackage(d) {
     const p = db.packages.get(d.id);
-    openSheet('pkg', { editId: p.id, clientId: p.clientId, type: p.type, size: p.size, paid: !!p.paid, datePaid: p.datePaid || today() });
+    openSheet('pkg', { editId: p.id, clientId: p.clientId, type: p.type, size: p.size, paid: !!p.paid, datePaid: p.datePaid || today(), done: +p.usedBefore || 0 });
   },
+  stepDone(d) { const S = topSheet().S; S.done = Math.max(0, Math.min((+S.done || 0) + +d.v, +S.size || 999)); renderSheet(); },
   savePackage() {
     const S = topSheet().S;
     if (!+S.size) { S.err = 'Pick a package size.'; renderSheet(); return; }
     let ops;
     if (S.editId) {
       const p = db.packages.get(S.editId);
-      ops = [{ put: 'packages', obj: { ...p, type: S.type, size: +S.size, paid: !!S.paid, datePaid: S.paid ? (S.datePaid || today()) : null } }];
+      ops = [{ put: 'packages', obj: { ...p, type: S.type, size: +S.size, paid: !!S.paid, datePaid: S.paid ? (S.datePaid || today()) : null, usedBefore: +S.done || 0 } }];
     } else {
       ops = [];
       const cur = activePackage(S.clientId);
       if (cur) ops.push({ put: 'packages', obj: { ...cur, status: 'archived', archivedAt: today() } });
-      ops.push({ put: 'packages', obj: newPkg(S.clientId, S) });
+      ops.push({ put: 'packages', obj: { ...newPkg(S.clientId, S), usedBefore: +S.done || 0 } });
     }
     const undo = commit(ops);
     closeSheet();

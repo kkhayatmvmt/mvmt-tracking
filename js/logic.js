@@ -62,6 +62,10 @@ export function pkgStats(pkg) {
     const logs = logIndex().byPkg.get(pkg.id) || [];
     const seq = new Map(); let used = +pkg.usedBefore || 0; let lastDate = pkg.lastBefore || null; // usedBefore: sessions done before Kinetic
     logs.forEach((l) => { if (STATUS[l.status]?.deducts) { used += 1; seq.set(l.id, used); lastDate = l.date; } });
+    if (pkg.yearly) { // paid by time: no session count, ends on a date
+      const daysLeft = pkg.endDate ? Math.round((Date.parse(pkg.endDate) - Date.parse(today())) / 86400000) : null;
+      return { used, size: 0, left: null, daysLeft, logs, seq, lastDate };
+    }
     return { used, size: pkg.size, left: pkg.size - used, logs, seq, lastDate };
   });
 }
@@ -72,7 +76,9 @@ export function clientState(clientId) {
     const pkg = activePackage(clientId);
     if (!pkg) return { pkg: null, stats: null, left: null, alert: 'none' };
     const stats = pkgStats(pkg);
-    const alert = stats.left <= 0 ? 'zero' : stats.left === 1 ? 'one' : 'ok';
+    const alert = pkg.yearly
+      ? (stats.daysLeft == null ? 'ok' : stats.daysLeft < 0 ? 'zero' : stats.daysLeft <= 14 ? 'one' : 'ok')
+      : stats.left <= 0 ? 'zero' : stats.left === 1 ? 'one' : 'ok';
     const training = stats.logs.length > 0;
     return { pkg, stats, left: stats.left, alert, unpaidFlag: !pkg.paid && training };
   });
@@ -142,6 +148,7 @@ export function expectedLast(clientId) {
   return memo(`el:${clientId}`, () => {
     const st = clientState(clientId);
     if (!st.pkg) return null;
+    if (st.pkg.yearly) return { yearly: true, date: st.pkg.endDate || null, finished: st.alert === 'zero' };
     if (st.left <= 0) return { finished: true, date: st.stats.lastDate };
     const evs = all('events').filter((e) => isTraining(e) && regulars(e).includes(clientId)).sort((a, b) => a.start - b.start);
     if (!evs.length) return { date: null, noSlots: true };

@@ -228,13 +228,13 @@ function occLook(ev, date) {
     if (log) {
       const pk = db.packages.get(log.packageId);
       const seq = pk ? pkgStats(pk).seq.get(log.id) : null;
-      if (seq) badge = `${seq}/${pk.size}`;
+      if (seq) badge = pk.yearly ? `#${seq}` : `${seq}/${pk.size}`;
       status = { text: { attended: '✓ Attended', late: 'Late Cancel', resched: 'Resched', coach: 'Coach cancel' }[log.status], kind: log.status };
       if (log.status === 'late') color = 'var(--c-zero)';
     } else {
-      if (cs.pkg) badge = `${Math.min(cs.stats.used + 1, cs.pkg.size)}/${cs.pkg.size}`;
-      if (cs.alert === 'one') { alert = 'one'; foot = '⚠ 1 LEFT • TELL FINISHING'; }
-      if (cs.alert === 'zero') { alert = 'zero'; foot = '⚠ 0 LEFT • RENEWAL DUE'; badge = 'DONE'; }
+      if (cs.pkg) badge = cs.pkg.yearly ? `#${cs.stats.used + 1}` : `${Math.min(cs.stats.used + 1, cs.pkg.size)}/${cs.pkg.size}`;
+      if (cs.alert === 'one') { alert = 'one'; foot = cs.pkg.yearly ? '⚠ YEAR ENDING • TALK RENEWAL' : '⚠ 1 LEFT • TELL FINISHING'; }
+      if (cs.alert === 'zero') { alert = 'zero'; foot = cs.pkg.yearly ? '⚠ YEAR ENDED • RENEWAL DUE' : '⚠ 0 LEFT • RENEWAL DUE'; badge = 'DONE'; }
       if (cs.alert === 'none') foot = 'No package';
       if (state === 'pending') status = { text: 'PENDING', kind: 'pending' };
     }
@@ -330,19 +330,19 @@ function cardHtml(c) {
   let foot = '';
   if (s.pkg) {
     const left = s.left;
-    const leftTxt = left < 0 ? `OVER BY ${-left}` : `${left} LEFT`;
-    meta = `${s.pkg.type === 'group' ? 'Group' : '1-on-1'} · ${s.pkg.size} Pack`;
-    count = `<b>${s.stats.used}</b><span>/${s.pkg.size}</span><em class="tag">${leftTxt}</em>`;
+    const leftTxt = s.pkg.yearly ? (s.pkg.endDate ? `${s.stats.daysLeft < 0 ? 'ENDED' : 'ENDS'} ${fmtDate(s.pkg.endDate).toUpperCase()}` : 'YEARLY') : left < 0 ? `OVER BY ${-left}` : `${left} LEFT`;
+    meta = `${s.pkg.type === 'group' ? 'Group' : '1-on-1'} · ${packName(s.pkg)}`;
+    count = `<b>${s.stats.used}</b><span>${s.pkg.yearly ? ' sessions' : `/${s.pkg.size}`}</span><em class="tag">${leftTxt}</em>`;
     const paid = s.pkg.paid ? `Paid ${fmtDate(s.pkg.datePaid)}` : `<span class="${s.unpaidFlag ? 'flag' : 'muted'}">${s.unpaidFlag ? '⚑ Unpaid' : 'Unpaid'}</span>`;
     const el = expectedLast(c.id);
-    const last = !el ? '' : el.finished ? `Finished ${fmtDate(el.date)}` : el.noSlots ? 'No weekly slot' : el.date ? `Last ≈ ${fmtDate(el.date, { weekday: true })}` : '';
+    const last = !el ? '' : el.yearly ? (el.date ? `${el.finished ? 'Ended' : 'Ends'} ${fmtDate(el.date, { year: true })}` : '') : el.finished ? `Finished ${fmtDate(el.date)}` : el.noSlots ? 'No weekly slot' : el.date ? `Last ≈ ${fmtDate(el.date, { weekday: true })}` : '';
     foot = `<div class="c-foot"><span>${paid}</span><span>${last}</span></div>`;
   }
   const seen = lastSeen(c.id); const quietDays = seen ? daysAgo(seen) : 0;
   if (c.paused) foot += `<div class="c-paused">⏸ Paused${c.pausedAt ? ` since ${fmtDate(c.pausedAt)}` : ''}</div>`;
-  else if (quietDays >= 10 && (s.pkg ? s.left > 0 : clientSlots(c.id).length)) foot += `<div class="c-quiet">No session in ${quietDays} days</div>`;
-  const banner = s.alert === 'one' ? '<div class="c-banner">Remind at next session — package finishing</div>'
-    : s.alert === 'zero' ? '<div class="c-banner">Finished · Renewal due</div>' : '';
+  else if (quietDays >= 10 && (s.pkg ? (s.pkg.yearly ? s.alert !== 'zero' : s.left > 0) : clientSlots(c.id).length)) foot += `<div class="c-quiet">No session in ${quietDays} days</div>`;
+  const banner = s.alert === 'one' ? `<div class="c-banner">${s.pkg.yearly ? 'Year ends soon — talk renewal' : 'Remind at next session — package finishing'}</div>`
+    : s.alert === 'zero' ? `<div class="c-banner">${s.pkg.yearly ? 'Year ended' : 'Finished'} · Renewal due</div>` : '';
   return `<button class="card a-${s.alert}" data-act="openClient" data-id="${c.id}">
     <div class="c-top"><span class="c-name"><i class="c-dot" style="background:${clientColor(c)}"></i>${esc(c.name)}${onlineUrl(c) ? ' <span class="c-online-dot" title="Has an online profile">↗</span>' : ''}</span><span class="c-meta">${meta}</span></div>
     <div class="c-count">${count}</div>${foot}${banner}</button>`;
@@ -399,15 +399,15 @@ SHEETS.logPT = {
     const c = db.clients.get(ev.clientId);
     const cs = clientState(ev.clientId);
     const log = clientSlotLog(ev.clientId, ev.id, S.date);
-    const pkgLine = cs.pkg ? `${cs.pkg.type === 'group' ? 'Group' : '1-on-1'} · ${cs.pkg.size} Pack · ${cs.stats.used}/${cs.pkg.size} used` : 'No active package';
+    const pkgLine = cs.pkg ? `${cs.pkg.type === 'group' ? 'Group' : '1-on-1'} · ${packName(cs.pkg)} · ${cs.pkg.yearly ? `${cs.stats.used} sessions` : `${cs.stats.used}/${cs.pkg.size} used`}` : 'No active package';
     let info = '';
     if (log) {
       const pk = db.packages.get(log.packageId);
       const seq = pk ? pkgStats(pk).seq.get(log.id) : null;
-      info = `<div class="logged s-${log.status}">Logged: <b>${STATUS[log.status].label}</b>${seq ? ` · Session #${seq} of ${pk.size}` : ''} · ${fmtDate(log.date, { weekday: true })}
+      info = `<div class="logged s-${log.status}">Logged: <b>${STATUS[log.status].label}</b>${seq ? ` · Session #${seq}${ofSize(pk)}` : ''} · ${fmtDate(log.date, { weekday: true })}
         <button class="link" data-act="removeSlotLog">Remove log</button></div>`;
     } else if (cs.pkg) {
-      info = `<div class="nextseq">Next: <b>Session #${cs.stats.used + 1} of ${cs.pkg.size}</b></div>`;
+      info = `<div class="nextseq">Next: <b>Session #${cs.stats.used + 1}${ofSize(cs.pkg)}</b></div>`;
     }
     const banner = alertBanner(cs);
     const noPkg = !cs.pkg && !log;
@@ -431,6 +431,11 @@ SHEETS.logPT = {
 };
 
 function alertBanner(cs) {
+  if (cs.pkg?.yearly) {
+    if (cs.alert === 'one') return `<div class="banner banner-one">Year ends ${fmtDate(cs.pkg.endDate, { weekday: true })} — talk renewal.</div>`;
+    if (cs.alert === 'zero') return `<div class="banner banner-zero">Year ended ${fmtDate(cs.pkg.endDate, { year: true })} · Renewal due</div>`;
+    return '';
+  }
   if (cs.alert === 'one') return '<div class="banner banner-one">1 session left — remind client at next session that package is finishing.</div>';
   if (cs.alert === 'zero') return `<div class="banner banner-zero">${cs.left < 0 ? `Over package by ${-cs.left} · ` : ''}Finished · Renewal due</div>`;
   return '';
@@ -447,7 +452,7 @@ SHEETS.logGroup = {
     const rows = roster.map((cid) => {
       const log = clientSlotLog(cid, ev.id, S.date);
       const cs = clientState(cid);
-      const leftTxt = cs.pkg ? `${cs.left} left` : 'no package';
+      const leftTxt = !cs.pkg ? 'no package' : cs.pkg.yearly ? 'yearly' : `${cs.left} left`;
       const isDrop = !(ev.attendees || []).includes(cid);
       const pill = (s, l) => `<button class="${log?.status === s ? `on s-${s}` : ''}" data-act="groupSet" data-c="${cid}" data-s="${s}">${l}</button>`;
       return `<div class="grow a-${cs.alert}">
@@ -543,15 +548,17 @@ SHEETS.client = {
       current = `
       <div class="pkg a-${cs.alert}">
         <div class="pkg-top">
-          <div class="pkg-count"><b>${st.used}</b><span>/${pk.size}</span></div>
-          <div class="pkg-left"><em>${st.left < 0 ? `+${-st.left}` : st.left}</em><span>${st.left < 0 ? 'over' : 'left'}</span></div>
+          <div class="pkg-count"><b>${st.used}</b><span>${pk.yearly ? ' sessions' : `/${pk.size}`}</span></div>
+          ${pk.yearly
+    ? `<div class="pkg-left"><em>${st.daysLeft == null ? '—' : Math.max(st.daysLeft, 0)}</em><span>${st.daysLeft != null && st.daysLeft < 0 ? 'ended' : 'days left'}</span></div>`
+    : `<div class="pkg-left"><em>${st.left < 0 ? `+${-st.left}` : st.left}</em><span>${st.left < 0 ? 'over' : 'left'}</span></div>`}
         </div>
         <dl class="kv">
-          <dt>Package</dt><dd>${pk.type === 'group' ? 'Group' : '1-on-1 (In-Person)'} · ${pk.size} Pack <button class="link" data-act="editPackage" data-id="${pk.id}">Edit</button></dd>
+          <dt>Package</dt><dd>${pk.type === 'group' ? 'Group' : '1-on-1 (In-Person)'} · ${pk.yearly ? `Yearly · ${fmtDate(pk.startDate, { year: true })} → ${fmtDate(pk.endDate, { year: true })}` : `${pk.size} Pack`} <button class="link" data-act="editPackage" data-id="${pk.id}">Edit</button></dd>
           <dt>Payment</dt><dd>
             <button class="toggle ${pk.paid ? 'on' : ''}" data-act="togglePaid" data-id="${pk.id}"><i></i>${pk.paid ? 'Paid' : 'Unpaid'}</button>
             ${pk.paid ? `<input type="date" class="inline-date" data-change="paidDate" data-id="${pk.id}" value="${pk.datePaid || ''}">` : (cs.unpaidFlag ? '<span class="flag">⚑ Training without payment</span>' : '')}</dd>
-          <dt>Expected last</dt><dd>${!el ? '—' : el.finished ? `Finished ${fmtDate(el.date, { weekday: true })}` : el.noSlots ? 'Add a weekly slot to project' : el.date ? `<b>${fmtDate(el.date, { weekday: true, year: true })}</b>` : '—'}</dd>
+          <dt>${pk.yearly ? 'Ends' : 'Expected last'}</dt><dd>${!el ? '—' : el.yearly ? `<b>${fmtDate(el.date, { weekday: true, year: true })}</b>` : el.finished ? `Finished ${fmtDate(el.date, { weekday: true })}` : el.noSlots ? 'Add a weekly slot to project' : el.date ? `<b>${fmtDate(el.date, { weekday: true, year: true })}</b>` : '—'}</dd>
           <dt>Weekly slots</dt><dd>${slots || '—'}</dd>
         </dl>
       </div>`;
@@ -571,8 +578,8 @@ SHEETS.client = {
       ${sessionsList(c.id, S)}
       ${past.length ? `<h3 class="sec">Past packages</h3>${past.map((p) => {
         const st = pkgStats(p);
-        return `<details class="past"><summary><span>${p.size} Pack · ${p.type === 'group' ? 'Group' : '1-on-1'}</span>
-          <span class="muted">${st.used}/${p.size} · ${p.paid ? `paid ${fmtDate(p.datePaid)}` : 'unpaid'}${st.lastDate ? ` · last ${fmtDate(st.lastDate, { year: true })}` : ''}</span></summary>${receipt(p)}</details>`;
+        return `<details class="past"><summary><span>${packName(p)} · ${p.type === 'group' ? 'Group' : '1-on-1'}</span>
+          <span class="muted">${st.used}${p.yearly ? ' sessions' : `/${p.size}`} · ${p.paid ? `paid ${fmtDate(p.datePaid)}` : 'unpaid'}${st.lastDate ? ` · last ${fmtDate(st.lastDate, { year: true })}` : ''}</span></summary>${receipt(p)}</details>`;
       }).join('')}` : ''}`;
   },
 };
@@ -593,7 +600,7 @@ function sessionsList(cid, S) {
   const list = rows.map((r) => {
     if (r.kind === 'pkg') {
       const p = r.pkg;
-      return `<div class="h-pkg">${p.size} pack started · ${fmtDate(p.startDate, { year: true })}${+p.usedBefore ? ` · ${p.usedBefore} done before this app` : ''}</div>`;
+      return `<div class="h-pkg">${p.yearly ? 'Yearly package' : `${p.size} pack`} started · ${fmtDate(p.startDate, { year: true })}${+p.usedBefore ? ` · ${p.usedBefore} done before this app` : ''}</div>`;
     }
     if (r.kind === 'open') {
       const b = (st, icon, label) => `<button class="qb qb-${st}" data-act="quickLog" data-e="${r.ev.id}" data-d="${r.date}" data-s="${st}" aria-label="${label}">${icon}</button>`;
@@ -628,7 +635,7 @@ function receipt(pk) {
       <span class="r-dots"></span>
       <span class="r-status">${STATUS[l.status].tag}</span></button>`;
   }).join('')}
-    <div class="r-total"><span>Used</span><span class="r-dots"></span><span>${st.used} of ${pk.size}</span></div></div>`;
+    <div class="r-total"><span>Used</span><span class="r-dots"></span><span>${st.used}${ofSize(pk)}</span></div></div>`;
 }
 
 /* ---------- New client ---------- */
@@ -647,7 +654,11 @@ SHEETS.newClient = {
 
 function packageFields(S, optional = true) {
   return `<div class="lbl">Package${optional ? ' (optional)' : ''}</div>
-    <div class="sizes">${PACK_SIZES.map((n) => `<button class="${+S.size === n ? 'on' : ''}" data-act="setField" data-k="size" data-v="${n}"><b>${n}</b><span>${n === 1 ? 'session' : 'sessions'}</span></button>`).join('')}</div>
+    <div class="sizes">${PACK_SIZES.map((n) => `<button class="${+S.size === n ? 'on' : ''}" data-act="setField" data-k="size" data-v="${n}"><b>${n}</b><span>${n === 1 ? 'session' : 'sessions'}</span></button>`).join('')}
+      <button class="${S.size === 'Y' ? 'on' : ''}" data-act="setField" data-k="size" data-v="Y"><b>1 yr</b><span>yearly</span></button></div>
+    ${S.size === 'Y' ? `<div class="row2">
+      <label class="lbl lbl-inline">Starts <input type="date" data-bind="startDate" value="${S.startDate || today()}"></label>
+      <label class="lbl lbl-inline">Ends <input type="date" data-bind="endDate" value="${S.endDate || yearEnd(S.startDate || today())}"></label></div>` : ''}
     <div class="row2 paidrow">
       <button class="toggle ${S.paid ? 'on' : ''}" data-act="setField" data-k="paid" data-v="${S.paid ? '' : '1'}"><i></i>${S.paid ? 'Paid' : 'Unpaid'}</button>
       ${S.paid ? `<label class="lbl lbl-inline">Date paid <input type="date" data-bind="datePaid" value="${S.datePaid || today()}"></label>` : ''}
@@ -659,7 +670,7 @@ SHEETS.pkg = {
   render(S) {
     const c = db.clients.get(S.clientId);
     const cur = activePackage(S.clientId);
-    const note = !S.editId && cur ? (() => { const st = pkgStats(cur); return `<div class="note">The current ${cur.size} pack (${st.used}/${cur.size} used${st.left > 0 ? `, ${st.left} unused` : ''}) moves to Past packages.</div>`; })() : '';
+    const note = !S.editId && cur ? (() => { const st = pkgStats(cur); return `<div class="note">The current ${cur.yearly ? 'yearly package' : `${cur.size} pack`} (${st.used}${ofSize(cur)} used${st.left > 0 ? `, ${st.left} unused` : ''}) moves to Past packages.</div>`; })() : '';
     return `${head(S.editId ? 'Edit package' : '+ New Package', esc(c?.name || ''))}
       <div class="lbl">Type</div>
       <div class="seg"><button class="${S.type === 'pt' ? 'on' : ''}" data-act="setField" data-k="type" data-v="pt">1-on-1 (In-Person)</button>
@@ -667,7 +678,7 @@ SHEETS.pkg = {
       ${packageFields(S, false)}
       <div class="lbl">Sessions already done</div>
       <div class="stepper"><button data-act="stepDone" data-v="-1" aria-label="One less">−</button><b>${+S.done || 0}</b><button data-act="stepDone" data-v="1" aria-label="One more">+</button>
-        <span class="muted">${+S.size ? `of ${S.size} · ${Math.max(+S.size - (+S.done || 0), 0)} left` : ''}</span></div>
+        <span class="muted">${S.size === 'Y' ? 'so far this year' : +S.size ? `of ${S.size} · ${Math.max(+S.size - (+S.done || 0), 0)} left` : ''}</span></div>
       ${note}
       ${S.err ? `<p class="err">${esc(S.err)}</p>` : ''}
       <button class="btn btn-ink btn-wide btn-lg" data-act="savePackage">${S.editId ? 'Save package' : 'Start package'}</button>
@@ -697,7 +708,7 @@ SHEETS.manualLog = {
   render(S) {
     const cs = clientState(S.clientId);
     return `${head('Log session', esc(clientName(S.clientId)))}
-      ${cs.pkg ? `<div class="nextseq">Next: <b>Session #${cs.stats.used + 1} of ${cs.pkg.size}</b></div>` : ''}
+      ${cs.pkg ? `<div class="nextseq">Next: <b>Session #${cs.stats.used + 1}${ofSize(cs.pkg)}</b></div>` : ''}
       <label class="lbl lbl-inline">Session date <input type="date" data-bind="date" value="${S.date}" max="${today()}"></label>
       <div class="logbtns">
         <button class="lb lb-att" data-act="saveManual" data-s="attended"><i>✓</i>Attended</button>
@@ -777,7 +788,7 @@ SHEETS.sync = {
       </div>
       <p class="hint">Backup saves everything to one file. Import replaces all current data with a backup file (you can undo for 5 seconds). CSV is the full session log for Excel / Sheets.</p>
       ${cloud && sync.user ? '<div class="danger-row"><button class="btn" data-act="signOut">Sign out</button></div>' : ''}
-      <p class="hint ver">mvmt tracking v1.9</p>`;
+      <p class="hint ver">mvmt tracking v1.10</p>`;
   },
 };
 
@@ -808,6 +819,7 @@ function seqText(log) {
   if (!pk) return '';
   const st = pkgStats(pk);
   const seq = st.seq.get(log.id);
+  if (pk.yearly) return seq ? ` · #${seq}` : '';
   return seq ? ` · #${seq} of ${pk.size} · ${st.left} left` : ` · ${st.left} left`;
 }
 
@@ -943,7 +955,7 @@ const ACT = {
   /* --- clients --- */
   filter(d) { ui.filter = d.f; render(); },
   newClient() { openSheet('newClient', { name: '', type: 'pt', size: 0, paid: false, datePaid: today() }); },
-  setField(d) { const S = topSheet().S; S[d.k] = d.k === 'paid' ? !!d.v : d.k === 'size' ? (+S.size === +d.v && topSheet().kind === 'newClient' ? 0 : +d.v) : d.v; renderSheet(); },
+  setField(d) { const S = topSheet().S; S[d.k] = d.k === 'paid' ? !!d.v : d.k === 'size' && d.v === 'Y' ? 'Y' : d.k === 'size' ? (+S.size === +d.v && topSheet().kind === 'newClient' ? 0 : +d.v) : d.v; renderSheet(); },
   saveClient() {
     const S = topSheet().S;
     if (!S.name.trim()) { S.err = 'Enter a name.'; renderSheet(); return; }
@@ -989,16 +1001,17 @@ const ACT = {
   },
   editPackage(d) {
     const p = db.packages.get(d.id);
-    openSheet('pkg', { editId: p.id, clientId: p.clientId, type: p.type, size: p.size, paid: !!p.paid, datePaid: p.datePaid || today(), done: +p.usedBefore || 0 });
+    openSheet('pkg', { editId: p.id, clientId: p.clientId, type: p.type, size: p.yearly ? 'Y' : p.size, startDate: p.startDate, endDate: p.endDate, paid: !!p.paid, datePaid: p.datePaid || today(), done: +p.usedBefore || 0 });
   },
-  stepDone(d) { const S = topSheet().S; S.done = Math.max(0, Math.min((+S.done || 0) + +d.v, +S.size || 999)); renderSheet(); },
+  stepDone(d) { const S = topSheet().S; S.done = Math.max(0, Math.min((+S.done || 0) + +d.v, S.size === 'Y' ? 999 : +S.size || 999)); renderSheet(); },
   savePackage() {
     const S = topSheet().S;
-    if (!+S.size) { S.err = 'Pick a package size.'; renderSheet(); return; }
+    if (!+S.size && S.size !== 'Y') { S.err = 'Pick a package size.'; renderSheet(); return; }
+    if (S.size === 'Y' && !((S.endDate || yearEnd(S.startDate || today())) > (S.startDate || today()))) { S.err = 'The end date must be after the start date.'; renderSheet(); return; }
     let ops;
     if (S.editId) {
       const p = db.packages.get(S.editId);
-      ops = [{ put: 'packages', obj: { ...p, type: S.type, size: +S.size, paid: !!S.paid, datePaid: S.paid ? (S.datePaid || today()) : null, usedBefore: +S.done || 0 } }];
+      ops = [{ put: 'packages', obj: { ...p, type: S.type, ...sizeFields(S, p.startDate), paid: !!S.paid, datePaid: S.paid ? (S.datePaid || today()) : null, usedBefore: +S.done || 0 } }];
     } else {
       ops = [];
       const cur = activePackage(S.clientId);
@@ -1007,12 +1020,12 @@ const ACT = {
     }
     const undo = commit(ops);
     closeSheet();
-    toast(S.editId ? 'Package saved' : `New ${S.size} pack started · ${esc(clientName(S.clientId))}`, undo);
+    toast(S.editId ? 'Package saved' : `New ${S.size === 'Y' ? 'yearly package' : `${S.size} pack`} started · ${esc(clientName(S.clientId))}`, undo);
   },
   deletePackage() {
     const S = topSheet().S; const p = db.packages.get(S.editId);
     const logs = all('logs').filter((l) => l.packageId === p.id);
-    if (!ask(`Delete this ${p.size} pack${logs.length ? ` and its ${logs.length} logged sessions` : ''}?`)) return;
+    if (!ask(`Delete this ${p.yearly ? 'yearly package' : `${p.size} pack`}${logs.length ? ` and its ${logs.length} logged sessions` : ''}?`)) return;
     const undo = commit([{ del: 'packages', id: p.id }, ...logs.map((l) => ({ del: 'logs', id: l.id }))]);
     closeSheet(); toast('Package deleted', undo);
   },
@@ -1082,10 +1095,19 @@ const ACT = {
   siReset() { const { e } = siVals(); if (!e) { sync.error = 'Type your email first, then tap "Forgot password?"'; render(); return; } auth.reset(e); },
 };
 
+const packName = (p) => (p.yearly ? 'Yearly' : `${p.size} Pack`);
+const ofSize = (p) => (p.yearly ? '' : ` of ${p.size}`);
+
 function siVals() { return { e: $('#siEmail')?.value.trim(), p: $('#siPass')?.value }; }
 
+function yearEnd(start) { const d = parse(start); d.setFullYear(d.getFullYear() + 1); d.setDate(d.getDate() - 1); return addDays(start, Math.round((d - parse(start)) / 86400000)); }
+function sizeFields(S, fallbackStart) {
+  if (S.size !== 'Y') return { size: +S.size, yearly: false };
+  const startDate = S.startDate || fallbackStart || today();
+  return { size: 0, yearly: true, startDate, endDate: S.endDate || yearEnd(startDate) };
+}
 function newPkg(clientId, S) {
-  return { id: uid(), clientId, type: S.type, size: +S.size, paid: !!S.paid, datePaid: S.paid ? (S.datePaid || today()) : null, status: 'active', startDate: today(), createdAt: Date.now() };
+  return { id: uid(), clientId, type: S.type, startDate: today(), ...sizeFields(S), paid: !!S.paid, datePaid: S.paid ? (S.datePaid || today()) : null, status: 'active', createdAt: Date.now() };
 }
 
 function saveEvent(S) {

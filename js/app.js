@@ -4,7 +4,7 @@ import { db, sync, auth, commit, all, onChange, startStore, snapshot, replaceAll
 import {
   CATS, STATUS, isTraining, clearCache, clientName, activeClients, packagesOf, activePackage, pkgStats,
   clientState, alertCounts, eventsOn, occState, regulars, slotLogs, clientSlotLog, pendingInWeek,
-  expectedLast, clientSlots, layoutDay,
+  expectedLast, clientSlots, layoutDay, lastSeen, clientHistory,
 } from './logic.js';
 import {
   DAY_SHORT, DAY_FULL, START_MIN, END_MIN, SNAP, PACK_SIZES, DURATIONS, colOf, isFriday, addDays, today, nowMin,
@@ -229,7 +229,7 @@ function occLook(ev, date) {
       const pk = db.packages.get(log.packageId);
       const seq = pk ? pkgStats(pk).seq.get(log.id) : null;
       if (seq) badge = `${seq}/${pk.size}`;
-      status = { text: { attended: '✓ Attended', late: 'Late Cancel', resched: 'Resched' }[log.status], kind: log.status };
+      status = { text: { attended: '✓ Attended', late: 'Late Cancel', resched: 'Resched', coach: 'Coach cancel' }[log.status], kind: log.status };
       if (log.status === 'late') color = 'var(--c-zero)';
     } else {
       if (cs.pkg) badge = `${Math.min(cs.stats.used + 1, cs.pkg.size)}/${cs.pkg.size}`;
@@ -338,6 +338,8 @@ function cardHtml(c) {
     const last = !el ? '' : el.finished ? `Finished ${fmtDate(el.date)}` : el.noSlots ? 'No weekly slot' : el.date ? `Last ≈ ${fmtDate(el.date, { weekday: true })}` : '';
     foot = `<div class="c-foot"><span>${paid}</span><span>${last}</span></div>`;
   }
+  const seen = lastSeen(c.id); const quietDays = seen ? daysAgo(seen) : 0;
+  if (quietDays >= 10 && (s.pkg ? s.left > 0 : clientSlots(c.id).length)) foot += `<div class="c-quiet">No session in ${quietDays} days</div>`;
   const banner = s.alert === 'one' ? '<div class="c-banner">Remind at next session — package finishing</div>'
     : s.alert === 'zero' ? '<div class="c-banner">Finished · Renewal due</div>' : '';
   return `<button class="card a-${s.alert}" data-act="openClient" data-id="${c.id}">
@@ -418,6 +420,7 @@ SHEETS.logPT = {
         <button class="lb lb-att ${log?.status === 'attended' ? 'on' : ''}" data-act="logPT" data-s="attended" ${noPkg ? 'disabled' : ''}><i>✓</i>Attended</button>
         <button class="lb lb-late ${log?.status === 'late' ? 'on' : ''}" data-act="logPT" data-s="late" ${noPkg ? 'disabled' : ''}><i>✕</i>Late Cancel</button>
         <button class="lb lb-res ${log?.status === 'resched' ? 'on' : ''}" data-act="logPT" data-s="resched"><i>↻</i>Free Reschedule</button>
+        <button class="lb lb-coach ${log?.status === 'coach' ? 'on' : ''}" data-act="logPT" data-s="coach"><i>⊘</i>Coach Cancel</button>
       </div>
       <div class="sh-foot">
         <button class="link" data-act="editOcc">Edit booking</button>
@@ -448,7 +451,7 @@ SHEETS.logGroup = {
       const pill = (s, l) => `<button class="${log?.status === s ? `on s-${s}` : ''}" data-act="groupSet" data-c="${cid}" data-s="${s}">${l}</button>`;
       return `<div class="grow a-${cs.alert}">
         <div class="gname">${esc(clientName(cid))}${isDrop ? ' <small>drop-in</small>' : ''}<small class="gleft">${leftTxt}</small></div>
-        <div class="seg seg-3">${pill('attended', 'Attended')}${pill('late', 'Late Cancel')}${pill('resched', 'Reschedule')}</div></div>`;
+        <div class="seg seg-4">${pill('attended', 'Attended')}${pill('late', 'Late Cancel')}${pill('resched', 'Reschedule')}${pill('coach', 'Coach cancel')}</div></div>`;
     }).join('') || '<div class="empty">No attendees yet. Add drop-ins below or edit the class.</div>';
     return `${head(esc(ev.title || 'Group Class'), `${fmtDate(S.date, { weekday: true })} · ${fmtTime(ev.start)} · ${ev.duration} min`)}
       <label class="lbl lbl-inline lbl-date">Session date <input type="date" data-bind="logDate" value="${S.logDate}" max="${today()}"></label>
@@ -550,8 +553,7 @@ SHEETS.client = {
           <dt>Expected last</dt><dd>${!el ? '—' : el.finished ? `Finished ${fmtDate(el.date, { weekday: true })}` : el.noSlots ? 'Add a weekly slot to project' : el.date ? `<b>${fmtDate(el.date, { weekday: true, year: true })}</b>` : '—'}</dd>
           <dt>Weekly slots</dt><dd>${slots || '—'}</dd>
         </dl>
-      </div>
-      ${receipt(pk)}`;
+      </div>`;
     }
     const past = packagesOf(c.id).filter((p) => p.status === 'archived');
     const ou = onlineUrl(c);
@@ -564,6 +566,7 @@ SHEETS.client = {
         ${ou ? `<a class="btn" href="${esc(ou)}" target="_blank" rel="noopener">Online profile ↗</a>` : ''}
       </div>
       ${current}
+      ${sessionsList(c.id, S)}
       ${past.length ? `<h3 class="sec">Past packages</h3>${past.map((p) => {
         const st = pkgStats(p);
         return `<details class="past"><summary><span>${p.size} Pack · ${p.type === 'group' ? 'Group' : '1-on-1'}</span>
@@ -571,6 +574,45 @@ SHEETS.client = {
       }).join('')}` : ''}`;
   },
 };
+
+/* ---------- Sessions list (client page) ---------- */
+const daysAgo = (d) => Math.round((parse(today()) - parse(d)) / 86400000);
+
+function sessionsList(cid, S) {
+  const weeks = S.weeks ?? 2;
+  const from = weeks ? addDays(today(), -weeks * 7 + 1) : null;
+  const rows = clientHistory(cid, from);
+  const n = { attended: 0, late: 0, resched: 0, coach: 0, open: 0 };
+  rows.forEach((r) => { if (r.kind === 'log') n[r.log.status] = (n[r.log.status] || 0) + 1; if (r.kind === 'open') n.open += 1; });
+  const logDates = rows.filter((r) => r.kind !== 'pkg').map((r) => r.date).sort();
+  const spanDays = weeks ? weeks * 7 : (logDates.length ? daysAgo(logDates[0]) + 1 : 7);
+  const perWeek = (n.attended / Math.max(spanDays / 7, 1)).toFixed(1);
+  const seqOf = (l) => { const pk = l.packageId && db.packages.get(l.packageId); const q = pk ? pkgStats(pk).seq.get(l.id) : null; return q ? `#${q}` : ''; };
+  const list = rows.map((r) => {
+    if (r.kind === 'pkg') {
+      const p = r.pkg;
+      return `<div class="h-pkg">${p.size} pack started · ${fmtDate(p.startDate, { year: true })}${+p.usedBefore ? ` · ${p.usedBefore} done before this app` : ''}</div>`;
+    }
+    if (r.kind === 'open') {
+      const b = (st, icon, label) => `<button class="qb qb-${st}" data-act="quickLog" data-e="${r.ev.id}" data-d="${r.date}" data-s="${st}" aria-label="${label}">${icon}</button>`;
+      return `<div class="h-row h-open"><span class="h-date">${fmtDate(r.date, { weekday: true })}<small>${fmtTime(r.ev.start)}</small></span>
+        <span class="h-mid"><span class="h-tag">Not logged</span></span>
+        <span class="h-q">${b('attended', '✓', 'Attended')}${b('late', '✕', 'Late cancel')}${b('resched', '↻', 'Free reschedule')}${b('coach', '⊘', 'Coach cancel')}</span></div>`;
+    }
+    const l = r.log; const ev = l.eventId ? db.events.get(l.eventId) : null;
+    return `<button class="h-row s-${l.status}" data-act="editLog" data-id="${l.id}"><span class="h-date">${fmtDate(l.date, { weekday: true })}<small>${ev ? fmtTime(ev.start) : 'extra'}</small></span>
+      <span class="h-mid"><span class="h-tag">${STATUS[l.status].label}</span>${l.note ? `<span class="h-note">${esc(l.note)}</span>` : ''}</span>
+      <span class="h-seq">${seqOf(l)}</span></button>`;
+  }).join('') || '<div class="r-empty">Nothing in this period.</div>';
+  const chip = (k, label) => (n[k] ? `<span class="hc hc-${k}"><b>${n[k]}</b> ${label}</span>` : '');
+  return `<h3 class="sec">Sessions · ${weeks ? `last ${weeks} weeks` : 'all'}</h3>
+    <div class="h-counts"><span class="hc"><b>${perWeek}</b> a week</span>${chip('attended', 'attended')}${chip('late', 'late cancel')}${chip('resched', 'rescheduled')}${chip('coach', 'coach cancel')}${chip('open', 'not logged')}</div>
+    <div class="h-list">${list}</div>
+    <div class="h-actions">
+      <button class="btn" data-act="manualLog" data-id="${cid}">+ Add session</button>
+      ${weeks ? `<button class="btn" data-act="moreWeeks">Show 2 weeks earlier</button><button class="link" data-act="allWeeks">Show all</button>` : `<button class="link" data-act="lessWeeks">Last 2 weeks only</button>`}
+    </div>`;
+}
 
 function receipt(pk) {
   const st = pkgStats(pk);
@@ -639,9 +681,10 @@ SHEETS.editLog = {
     return `${head('Edit session', esc(clientName(l.clientId)))}
       <div class="sh-meta">${ev ? `Booked ${fmtDate(l.slotDate, { weekday: true })} · ${fmtTime(ev.start)}` : 'Logged by hand'}</div>
       <div class="logbtns">
-        ${Object.entries(STATUS).map(([k, v]) => `<button class="lb lb-${k === 'attended' ? 'att' : k === 'late' ? 'late' : 'res'} ${l.status === k ? 'on' : ''}" data-act="setLogStatus" data-s="${k}"><i>${v.icon}</i>${v.label}</button>`).join('')}
+        ${Object.entries(STATUS).map(([k, v]) => `<button class="lb lb-${k === 'attended' ? 'att' : k === 'late' ? 'late' : k === 'coach' ? 'coach' : 'res'} ${l.status === k ? 'on' : ''}" data-act="setLogStatus" data-s="${k}"><i>${v.icon}</i>${v.label}</button>`).join('')}
       </div>
       <label class="lbl lbl-inline">Session date <input type="date" data-change="logDate" value="${l.date}"></label>
+      <label class="lbl">Note <span class="opt">(what you did, any pain)</span><textarea class="note-box" rows="3" data-change="logNote" placeholder="e.g. Hip IR work, left knee ok">${esc(l.note || '')}</textarea></label>
       <div class="danger-row"><button class="btn btn-ghost-danger" data-act="deleteLog">Delete this log</button></div>`;
   },
 };
@@ -657,6 +700,7 @@ SHEETS.manualLog = {
         <button class="lb lb-att" data-act="saveManual" data-s="attended"><i>✓</i>Attended</button>
         <button class="lb lb-late" data-act="saveManual" data-s="late"><i>✕</i>Late Cancel</button>
         <button class="lb lb-res" data-act="saveManual" data-s="resched"><i>↻</i>Free Reschedule</button>
+        <button class="lb lb-coach" data-act="saveManual" data-s="coach"><i>⊘</i>Coach Cancel</button>
       </div>`;
   },
 };
@@ -730,7 +774,7 @@ SHEETS.sync = {
       </div>
       <p class="hint">Backup saves everything to one file. Import replaces all current data with a backup file (you can undo for 5 seconds). CSV is the full session log for Excel / Sheets.</p>
       ${cloud && sync.user ? '<div class="danger-row"><button class="btn" data-act="signOut">Sign out</button></div>' : ''}
-      <p class="hint ver">mvmt tracking v1.6</p>`;
+      <p class="hint ver">mvmt tracking v1.7</p>`;
   },
 };
 
@@ -984,6 +1028,18 @@ const ACT = {
     toast(`${STATUS[d.s].icon} ${STATUS[d.s].label} · ${esc(clientName(S.clientId))}${seqText(obj)}`, undo, `t-${d.s}`);
   },
   editLog(d) { openSheet('editLog', { id: d.id }); },
+  moreWeeks() { const S = topSheet().S; S.weeks = (S.weeks ?? 2) + 2; renderSheet(); },
+  allWeeks() { topSheet().S.weeks = 0; renderSheet(); },
+  lessWeeks() { topSheet().S.weeks = 2; renderSheet(); },
+  quickLog(d) {
+    const S = topSheet().S; const cid = S.id;
+    const cs = clientState(cid);
+    if (!cs.pkg && STATUS[d.s].deducts) { toast(`${esc(clientName(cid))} has no active package — add one first`, null, 't-late'); return; }
+    const obj = { id: uid(), clientId: cid, packageId: cs.pkg ? cs.pkg.id : null, eventId: d.e, slotDate: d.d, date: d.d, status: d.s, createdAt: Date.now() };
+    const undo = commit([{ put: 'logs', obj }]);
+    clearCache();
+    toast(`${STATUS[d.s].icon} ${STATUS[d.s].label} · ${fmtDate(d.d, { weekday: true })}${seqText(obj)}`, undo, `t-${d.s}`);
+  },
   setLogStatus(d) {
     const l = db.logs.get(topSheet().S.id);
     const undo = commit([{ put: 'logs', obj: { ...l, status: d.s } }]);
@@ -1115,6 +1171,7 @@ document.addEventListener('change', (e) => {
   if (!k) return;
   if (k === 'addDropIn' && el.value) { topSheet().S.dropIns.push(el.value); renderSheet(); }
   if (k === 'paidDate') { const p = db.packages.get(el.dataset.id); const undo = commit([{ put: 'packages', obj: { ...p, datePaid: el.value } }]); toast(`Paid date · ${fmtDate(el.value)}`, undo); }
+  if (k === 'logNote') { const l = db.logs.get(topSheet().S.id); if (l && (l.note || '') !== el.value.trim()) { const undo = commit([{ put: 'logs', obj: { ...l, note: el.value.trim() } }]); toast('Note saved', undo); } }
   if (k === 'logDate') { const l = db.logs.get(topSheet().S.id); if (el.value) { const undo = commit([{ put: 'logs', obj: { ...l, date: el.value } }]); toast(`Date changed · ${fmtDate(el.value)}`, undo); } }
 });
 

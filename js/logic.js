@@ -13,6 +13,7 @@ export const STATUS = {
   attended: { label: 'Attended', tag: 'ATTENDED', icon: '✓', deducts: true },
   late:     { label: 'Late Cancel', tag: 'LATE CANCEL', icon: '✕', deducts: true },
   resched:  { label: 'Free Reschedule', tag: 'RESCHEDULED', icon: '↻', deducts: false },
+  coach:    { label: 'Coach Cancel', tag: 'COACH CANCEL', icon: '⊘', deducts: false }, // coach cancelled / holiday: not charged
 };
 export const isTraining = (ev) => ev.category === 'pt' || ev.category === 'group';
 
@@ -113,6 +114,7 @@ export function occState(ev, date) {
   } else if (logs.length) {
     if (logs.every((l) => l.status === 'late')) return 'late';
     if (logs.every((l) => l.status === 'resched')) return 'resched';
+    if (logs.every((l) => l.status === 'coach')) return 'coach';
     return 'logged';
   }
   const t = today();
@@ -183,4 +185,42 @@ export function layoutDay(evs) {
   });
   if (cluster.length) flush();
   return out;
+}
+
+/* ---------- client history ---------- */
+
+/** Date of the client's last attended session (logs, or the last one before Kinetic). */
+export function lastSeen(clientId) {
+  return memo(`ls:${clientId}`, () => {
+    let last = null;
+    (logIndex().byClient.get(clientId) || []).forEach((l) => { if (l.status === 'attended' && (!last || l.date > last)) last = l.date; });
+    packagesOf(clientId).forEach((p) => { if (p.lastBefore && (!last || p.lastBefore > last)) last = p.lastBefore; });
+    return last;
+  });
+}
+
+/**
+ * Everything for one client from `from` (YYYY-MM-DD, or null = all) up to now, newest first:
+ *  { kind: 'log', log, date }            a logged session
+ *  { kind: 'open', ev, date }            a booked session that ended and was never logged
+ *  { kind: 'pkg', pkg, date }            a package started that day
+ */
+export function clientHistory(clientId, from) {
+  const t = today(); const now = nowMin();
+  const logs = (logIndex().byClient.get(clientId) || []).filter((l) => !from || l.date >= from);
+  const rows = logs.map((l) => ({ kind: 'log', log: l, date: l.date, start: l.eventId ? db.events.get(l.eventId)?.start ?? 0 : 0 }));
+  const evs = all('events').filter((e) => isTraining(e) && regulars(e).includes(clientId));
+  const starts = evs.map((e) => (e.recurring ? e.startDate : e.date)).filter(Boolean).sort();
+  let d = from && (!starts[0] || from > starts[0]) ? from : starts[0];
+  for (let i = 0; d && d <= t && i < 1500; i++, d = addDays(d, 1)) {
+    if (isFriday(d)) continue;
+    evs.forEach((ev) => {
+      if (!occursOn(ev, d)) return;
+      if (d === t && ev.start + ev.duration > now) return;
+      if (clientSlotLog(clientId, ev.id, d)) return;
+      rows.push({ kind: 'open', ev, date: d, start: ev.start });
+    });
+  }
+  packagesOf(clientId).forEach((p) => { if (p.startDate && (!from || p.startDate >= from)) rows.push({ kind: 'pkg', pkg: p, date: p.startDate, start: -1 }); });
+  return rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : b.start - a.start));
 }

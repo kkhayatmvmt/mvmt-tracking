@@ -788,7 +788,7 @@ SHEETS.sync = {
       </div>
       <p class="hint">Backup saves everything to one file. Import replaces all current data with a backup file (you can undo for 5 seconds). CSV is the full session log for Excel / Sheets.</p>
       ${cloud && sync.user ? '<div class="danger-row"><button class="btn" data-act="signOut">Sign out</button></div>' : ''}
-      <p class="hint ver">mvmt tracking v1.11</p>`;
+      <p class="hint ver">mvmt tracking v1.12</p>`;
   },
 };
 

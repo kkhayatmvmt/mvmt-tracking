@@ -727,7 +727,7 @@ SHEETS.sync = {
       </div>
       <p class="hint">Backup saves everything to one file. Import replaces all current data with a backup file (you can undo for 5 seconds). CSV is the full session log for Excel / Sheets.</p>
       ${cloud && sync.user ? '<div class="danger-row"><button class="btn" data-act="signOut">Sign out</button></div>' : ''}
-      <p class="hint ver">mvmt tracking v1.4</p>`;
+      <p class="hint ver">mvmt tracking v1.5</p>`;
   },
 };
 
@@ -1151,14 +1151,32 @@ function mergeSchedule(data) {
       startDate: s.startDate || today(), skips: [], title: '', note: '', attendees: [], createdAt: Date.now() };
     events.push(obj); ops.push({ put: 'events', obj }); newSlots += 1;
   }
-  if (!newClients && !newSlots && !clean) { toast(`Nothing new: all ${kept} slots are already in.`); return; }
+  // packages: { client, size, type, startDate, paid, datePaid, sessions: ['YYYY-MM-DD' | { date, status }] }
+  let newPkgs = 0, newLogs = 0;
+  const pkgs = clean ? [] : all('packages');
+  for (const k of data.packages || []) {
+    const clientId = ids[k.client] || (clients.find((x) => sameClient(x.name, k.client)) || {}).id;
+    if (!clientId || !(+k.size > 0)) continue;
+    const mine = pkgs.filter((x) => x.clientId === clientId && x.status !== 'archived');
+    if (mine.some((x) => x.startDate === k.startDate && +x.size === +k.size)) continue;
+    mine.forEach((x) => ops.push({ put: 'packages', obj: { ...x, status: 'archived', archivedAt: today() } }));
+    const pk = { id: uid(), clientId, type: k.type || 'pt', size: +k.size, paid: !!k.paid, datePaid: k.paid ? (k.datePaid || k.startDate) : null,
+      status: 'active', startDate: k.startDate || today(), createdAt: Date.now(),
+      ...(+k.used > 0 ? { usedBefore: +k.used, lastBefore: k.lastDate || null } : {}) };
+    pkgs.push(pk); ops.push({ put: 'packages', obj: pk }); newPkgs += 1;
+    for (const x of k.sessions || []) {
+      const date = typeof x === 'string' ? x : x.date; const status = (typeof x === 'object' && x.status) || 'attended';
+      ops.push({ put: 'logs', obj: { id: uid(), clientId, packageId: pk.id, eventId: null, slotDate: null, date, status, createdAt: Date.now() } }); newLogs += 1;
+    }
+  }
+  if (!newClients && !newSlots && !newPkgs && !clean) { toast(`Nothing new: everything in this text is already in.`); return; }
   const msg = clean
     ? `Start fresh with this schedule?\n\nEverything in the app now is removed, then ${newClients} clients and ${newSlots} weekly slots are added.`
-    : `Add this schedule?\n\n${newClients} new clients · ${newSlots} new weekly slots${kept ? ` · ${kept} already there (skipped)` : ''}\n\nNothing you have now is deleted or changed.`;
+    : `Add this?\n\n${newClients} new clients · ${newSlots} new weekly slots${kept ? ` · ${kept} already there (skipped)` : ''}${newPkgs ? `\n${newPkgs} packages · ${newLogs} past sessions logged (a client's older open package is archived)` : ''}\n\nNothing else is deleted or changed.`;
   if (!ask(msg)) return;
   const undo = commit(ops);
   closeSheet(true);
-  toast(`Added ${newClients} clients and ${newSlots} weekly slots`, undo);
+  toast(newPkgs ? `Added ${newPkgs} packages · ${newLogs} sessions` : `Added ${newClients} clients and ${newSlots} weekly slots`, undo);
 }
 
 $('#importFile').addEventListener('change', async (e) => {

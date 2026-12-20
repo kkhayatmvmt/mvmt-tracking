@@ -59,7 +59,7 @@ export const clientSlotLog = (clientId, eventId, date) => slotLogs(eventId, date
 export function pkgStats(pkg) {
   return memo(`ps:${pkg.id}`, () => {
     const logs = logIndex().byPkg.get(pkg.id) || [];
-    const seq = new Map(); let used = 0; let lastDate = null;
+    const seq = new Map(); let used = +pkg.usedBefore || 0; let lastDate = pkg.lastBefore || null; // usedBefore: sessions done before Kinetic
     logs.forEach((l) => { if (STATUS[l.status]?.deducts) { used += 1; seq.set(l.id, used); lastDate = l.date; } });
     return { used, size: pkg.size, left: pkg.size - used, logs, seq, lastDate };
   });

@@ -345,6 +345,7 @@ function cardHtml(c) {
     : s.alert === 'zero' ? `<div class="c-banner">${s.pkg.yearly ? 'Year ended' : 'Finished'} · Renewal due</div>` : '';
   return `<button class="card a-${s.alert}" data-act="openClient" data-id="${c.id}">
     <div class="c-top"><span class="c-name"><i class="c-dot" style="background:${clientColor(c)}"></i>${esc(c.name)}${onlineUrl(c) ? ' <span class="c-online-dot" title="Has an online profile">↗</span>' : ''}</span><span class="c-meta">${meta}</span></div>
+    ${membersLine(c) ? `<div class="c-people">${esc(membersLine(c))}</div>` : ''}
     <div class="c-count">${count}</div>${foot}${banner}</button>`;
 }
 
@@ -566,6 +567,7 @@ SHEETS.client = {
     const past = packagesOf(c.id).filter((p) => p.status === 'archived');
     const ou = onlineUrl(c);
     return `${head(`<i class="c-dot" style="background:${clientColor(c)}"></i>` + (ou ? `<a class="c-online" href="${esc(ou)}" target="_blank" rel="noopener" title="Open online profile">${esc(c.name)} ↗</a>` : esc(c.name)), `${c.type === 'group' ? 'Group' : '1-on-1'} client${c.active === false ? ' · archived' : ''}`)}
+      ${membersLine(c) ? `<div class="c-members"><b>${c.members.length} ${c.members.length === 1 ? 'person' : 'people'}</b> · ${esc(membersLine(c))}</div>` : ''}
       ${alertBanner(cs)}
       <div class="actions">
         <button class="btn btn-ink" data-act="newPackage" data-id="${c.id}">+ New Package</button>
@@ -646,11 +648,22 @@ SHEETS.newClient = {
       <div class="lbl">Type</div>
       <div class="seg"><button class="${S.type === 'pt' ? 'on' : ''}" data-act="setField" data-k="type" data-v="pt">1-on-1 (In-Person)</button>
         <button class="${S.type === 'group' ? 'on' : ''}" data-act="setField" data-k="type" data-v="group">Group</button></div>
+      ${membersFields(S)}
       ${packageFields(S)}
       ${S.err ? `<p class="err">${esc(S.err)}</p>` : ''}
       <button class="btn btn-ink btn-wide btn-lg" data-act="saveClient">Save client</button>`;
   },
 };
+
+function membersFields(S) {
+  if (S.type !== 'group') return '';
+  if (!S.members || !S.members.length) S.members = [''];
+  return `<div class="lbl">People in this group</div>
+    <div class="members">${S.members.map((m, i) => `<div class="member-row"><input type="text" data-member="${i}" value="${esc(m)}" placeholder="Person ${i + 1} name">${S.members.length > 1 ? `<button class="member-x" data-act="rmMember" data-i="${i}" aria-label="Remove person">×</button>` : ''}</div>`).join('')}</div>
+    <button class="btn btn-add-member" data-act="addMember">+ Add person</button>`;
+}
+function cleanMembers(S) { return S.type === 'group' ? (S.members || []).map((m) => m.trim()).filter(Boolean) : []; }
+function membersLine(c) { return c.type === 'group' && c.members?.length ? c.members.join(', ') : ''; }
 
 function packageFields(S, optional = true) {
   return `<div class="lbl">Package${optional ? ' (optional)' : ''}</div>
@@ -736,6 +749,7 @@ SHEETS.editClient = {
       <div class="lbl">Type</div>
       <div class="seg"><button class="${S.type === 'pt' ? 'on' : ''}" data-act="setField" data-k="type" data-v="pt">1-on-1 (In-Person)</button>
         <button class="${S.type === 'group' ? 'on' : ''}" data-act="setField" data-k="type" data-v="group">Group</button></div>
+      ${membersFields(S)}
       <button class="btn btn-ink btn-wide btn-lg" data-act="saveEditClient">Save</button>
       <div class="danger-row">
         <button class="btn" data-act="archiveClient">${c.active === false ? 'Restore client' : 'Archive client'}</button>
@@ -954,12 +968,15 @@ const ACT = {
 
   /* --- clients --- */
   filter(d) { ui.filter = d.f; render(); },
-  newClient() { openSheet('newClient', { name: '', type: 'pt', size: 0, paid: false, datePaid: today() }); },
+  newClient() { openSheet('newClient', { name: '', type: 'pt', members: ['', '', ''], size: 0, paid: false, datePaid: today() }); },
+  addMember() { const S = topSheet().S; S.members = [...(S.members || []), '']; renderSheet(); const ins = document.querySelectorAll('[data-member]'); ins[ins.length - 1]?.focus(); },
+  rmMember(d) { const S = topSheet().S; S.members = S.members.filter((_, i) => i !== +d.i); renderSheet(); },
   setField(d) { const S = topSheet().S; S[d.k] = d.k === 'paid' ? !!d.v : d.k === 'size' && d.v === 'Y' ? 'Y' : d.k === 'size' ? (+S.size === +d.v && topSheet().kind === 'newClient' ? 0 : +d.v) : d.v; renderSheet(); },
   saveClient() {
     const S = topSheet().S;
     if (!S.name.trim()) { S.err = 'Enter a name.'; renderSheet(); return; }
     const c = { id: uid(), name: S.name.trim(), type: S.type, active: true, color: nextColor(all('clients')), createdAt: Date.now() };
+    if (S.type === 'group') c.members = cleanMembers(S);
     const ops = [{ put: 'clients', obj: c }];
     if (+S.size) ops.push({ put: 'packages', obj: newPkg(c.id, S) });
     const undo = commit(ops);
@@ -970,11 +987,11 @@ const ACT = {
     if (topSheet()?.kind === 'client' && topSheet().S.id === d.id) return;
     openSheet('client', { id: d.id });
   },
-  editClient(d) { const c = db.clients.get(d.id); openSheet('editClient', { id: c.id, name: c.name, type: c.type, onlineUrl: c.onlineUrl || '', color: c.color || '' }); },
+  editClient(d) { const c = db.clients.get(d.id); openSheet('editClient', { id: c.id, name: c.name, type: c.type, members: [...(c.members || [])], onlineUrl: c.onlineUrl || '', color: c.color || '' }); },
   saveEditClient() {
     const S = topSheet().S; const c = db.clients.get(S.id);
     if (!S.name.trim()) return;
-    const undo = commit([{ put: 'clients', obj: { ...c, name: S.name.trim(), type: S.type, onlineUrl: (S.onlineUrl || '').trim(), ...(S.color ? { color: S.color } : {}) } }]);
+    const undo = commit([{ put: 'clients', obj: { ...c, name: S.name.trim(), type: S.type, members: cleanMembers(S), onlineUrl: (S.onlineUrl || '').trim(), ...(S.color ? { color: S.color } : {}) } }]);
     closeSheet(); toast('Client saved', undo);
   },
   archiveClient() {
@@ -1189,6 +1206,7 @@ document.addEventListener('click', (e) => {
 document.addEventListener('input', (e) => {
   const el = e.target;
   if (el.id === 'search') { ui.search = el.value; $('#cards').innerHTML = clientCards(); return; }
+  if (el.dataset.member != null && topSheet()) { topSheet().S.members[+el.dataset.member] = el.value; return; }
   if (el.dataset.bind && topSheet()) {
     topSheet().S[el.dataset.bind] = el.type === 'checkbox' ? el.checked : el.value;
     if (el.hasAttribute('data-rerender') || el.type === 'date') renderSheet();

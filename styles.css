@@ -357,11 +357,11 @@ button:disabled { opacity: .35; cursor: not-allowed; }
 
 .lbl { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); margin: 12px 0 6px; }
 .lbl .opt { text-transform: none; letter-spacing: 0; font-weight: 500; }
-.lbl input, .lbl select {
+.lbl input, .lbl select, .member-row input {
   height: 50px; border: 1px solid var(--line); border-radius: 10px; padding: 0 13px; background: var(--panel);
   font-size: 16.5px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--ink); width: 100%;
 }
-.lbl input:focus, .lbl select:focus { outline: none; border-color: var(--c-pt); box-shadow: 0 0 0 3px color-mix(in srgb, var(--c-pt) 15%, transparent); }
+.lbl input:focus, .lbl select:focus, .member-row input:focus { outline: none; border-color: var(--c-pt); box-shadow: 0 0 0 3px color-mix(in srgb, var(--c-pt) 15%, transparent); }
 .lbl-inline { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; }
 .lbl-inline input { width: auto; flex: 0 1 200px; height: 44px; }
 .lbl-date { margin: 0 0 12px; }
@@ -667,3 +667,12 @@ a.btn { text-decoration: none; color: inherit; display: inline-flex; align-items
 @media (max-width: 520px) { .sizes { grid-template-columns: repeat(3, 1fr); } }
 /* Rescheduled / coach-cancelled: faded so the slot reads as not happening */
 .blk.st-resched, .arow.st-resched, .blk.st-coach, .arow.st-coach { opacity: .35 !important; filter: grayscale(.6); }
+/* group members */
+.members { display: grid; gap: 8px; margin-bottom: 8px; }
+.member-row { display: flex; gap: 8px; align-items: center; }
+.member-row input { flex: 1; margin-top: 0 !important; }
+.member-x { width: 46px; height: 46px; flex: none; border-radius: 10px; border: 1px solid var(--line); background: transparent; color: var(--muted); font-size: 20px; cursor: pointer; }
+.btn-add-member { margin-bottom: 6px; }
+.c-members { margin: -4px 0 12px; font-size: 13px; color: var(--muted); }
+.c-members b { color: var(--ink); font-weight: 700; }
+.c-people { font-size: 12.5px; color: var(--muted); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -3,7 +3,7 @@
 import { db, sync, auth, commit, all, onChange, startStore, snapshot, replaceAll } from './store.js';
 import {
   CATS, STATUS, isTraining, clearCache, clientName, activeClients, packagesOf, activePackage, pkgStats,
-  clientState, alertCounts, eventsOn, occState, regulars, slotLogs, clientSlotLog, pendingInWeek,
+  clientState, alertCounts, eventsOn, occState, regulars, teamOf, slotLogs, clientSlotLog, pendingInWeek,
   expectedLast, clientSlots, layoutDay, lastSeen, clientHistory,
 } from './logic.js';
 import {
@@ -249,6 +249,19 @@ function occLook(ev, date) {
       status = state === 'late' ? { text: 'Late Cancel', kind: 'late' } : { text: `✓ ${att} in`, kind: 'attended' };
     } else if (state === 'pending') status = { text: 'PENDING', kind: 'pending' };
     if (state === 'late') color = 'var(--c-zero)';
+    if (regulars(ev).length === 1) { // one group, one package: show its count like a client
+      const gid = regulars(ev)[0]; const cs = clientState(gid); const log = logs.find((l) => l.clientId === gid);
+      const pk = log ? db.packages.get(log.packageId) : cs.pkg;
+      const seq = !pk ? null : log ? pkgStats(pk).seq.get(log.id) : cs.stats.used + 1;
+      badge = !seq ? '' : pk.yearly ? `#${seq}` : `${log ? seq : Math.min(seq, pk.size)}/${pk.size}`;
+      if (log?.status === 'attended') status = { text: log.people?.length ? `✓ ${log.people.length} in` : '✓ Attended', kind: 'attended' };
+      if (!log) {
+        alert = cs.alert === 'one' || cs.alert === 'zero' ? cs.alert : '';
+        foot = cs.alert === 'one' ? (cs.pkg.yearly ? '⚠ YEAR ENDING • TALK RENEWAL' : '⚠ 1 LEFT • TELL FINISHING')
+          : cs.alert === 'zero' ? (cs.pkg.yearly ? '⚠ YEAR ENDED • RENEWAL DUE' : '⚠ 0 LEFT • RENEWAL DUE')
+            : ev.note || (cs.alert === 'none' ? 'No package' : 'Group');
+      } else { alert = ''; foot = ev.note || 'Group'; }
+    }
   } else {
     badge = ev.category === 'work' ? 'MEETING' : 'PERSONAL';
     foot = ev.note || '';
@@ -449,12 +462,13 @@ SHEETS.logGroup = {
     const ev = db.events.get(S.eventId);
     if (!ev) return head('Booking removed');
     const roster = groupRoster(ev, S);
+    if (roster.length === 1) return teamLogView(ev, S, roster[0]);
     const others = activeClients('group').filter((c) => !roster.includes(c.id));
     const rows = roster.map((cid) => {
       const log = clientSlotLog(cid, ev.id, S.date);
       const cs = clientState(cid);
       const leftTxt = !cs.pkg ? 'no package' : cs.pkg.yearly ? 'yearly' : `${cs.left} left`;
-      const isDrop = !(ev.attendees || []).includes(cid);
+      const isDrop = !regulars(ev).includes(cid);
       const pill = (s, l) => `<button class="${log?.status === s ? `on s-${s}` : ''}" data-act="groupSet" data-c="${cid}" data-s="${s}">${l}</button>`;
       return `<div class="grow a-${cs.alert}">
         <div class="gname">${esc(clientName(cid))}${isDrop ? ' <small>drop-in</small>' : ''}<small class="gleft">${leftTxt}</small></div>
@@ -467,6 +481,7 @@ SHEETS.logGroup = {
         <button class="btn btn-late" data-act="groupBulk" data-s="late">✕ Late Cancel Class</button>
       </div>
       <div class="groster">${rows}</div>
+      ${teamOf(ev) ? '' : '<button class="btn btn-wide btn-share" data-act="makeTeam">These people share one group package</button>'}
       ${others.length ? `<label class="lbl">+ Add Drop-In
         <select data-change="addDropIn"><option value="">Choose a group client…</option>
         ${others.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label>` : ''}
@@ -474,8 +489,36 @@ SHEETS.logGroup = {
   },
 };
 
+/* One group on one shared package: one log per session, plus who came. */
+function teamPeople(S, c, log) { return S.people || log?.people || c.members || []; }
+function teamLogView(ev, S, gid) {
+  const c = db.clients.get(gid); const cs = clientState(gid);
+  const log = clientSlotLog(gid, ev.id, S.date);
+  const came = teamPeople(S, c, log);
+  const names = [...new Set([...(c.members || []), ...came])];
+  const pk = log ? db.packages.get(log.packageId) : cs.pkg;
+  const seq = log && pk ? pkgStats(pk).seq.get(log.id) : null;
+  const others = activeClients('group').filter((x) => x.id !== gid);
+  const b = (s, cls, icon, label) => `<button class="lb lb-${cls} ${log?.status === s ? 'on' : ''}" data-act="logTeam" data-s="${s}"><i>${icon}</i>${label}</button>`;
+  return `${head(esc(c.name), `${fmtDate(S.date, { weekday: true })} · ${fmtTime(ev.start)} · ${ev.duration} min`)}
+    ${cs.pkg ? `<div class="sh-meta">Group · ${packName(cs.pkg)} · ${cs.pkg.yearly ? `${cs.stats.used} sessions` : `${cs.stats.used}/${cs.pkg.size} used`}</div>${alertBanner(cs)}`
+    : `<div class="note">No group package entered yet. You can log now; the session is counted when you add the package.</div>
+      <button class="btn btn-wide" data-act="newPackage" data-id="${gid}">+ Add group package</button>`}
+    ${log ? `<div class="logged s-${log.status}">Logged: <b>${STATUS[log.status].label}</b>${seq ? ` · Session #${seq}${ofSize(pk)}` : ''} · ${fmtDate(log.date, { weekday: true })}
+      <button class="link" data-act="removeTeamLog">Remove log</button></div>`
+    : cs.pkg ? `<div class="nextseq">Next: <b>Session #${cs.stats.used + 1}${ofSize(cs.pkg)}</b></div>` : ''}
+    <div class="lbl">Who came</div>
+    <div class="chips wrap">${names.map((n) => `<button class="chip ${came.includes(n) ? 'on' : ''}" data-act="togglePerson" data-n="${esc(n)}">${came.includes(n) ? '✓ ' : ''}${esc(n)}</button>`).join('') || '<span class="muted">No names yet. Add them below.</span>'}</div>
+    <div class="member-row add-person"><input type="text" data-bind="personName" value="${esc(S.personName || '')}" placeholder="Add a name"><button class="btn" data-act="addPerson">Add</button></div>
+    <label class="lbl lbl-inline lbl-date">Session date <input type="date" data-bind="logDate" value="${S.logDate}" max="${today()}"></label>
+    <div class="logbtns">${b('attended', 'att', '✓', 'Attended')}${b('late', 'late', '✕', 'Late Cancel')}${b('resched', 'res', '↻', 'Free Reschedule')}${b('coach', 'coach', '⊘', 'Coach Cancel')}</div>
+    ${others.length ? `<label class="lbl">+ Add Drop-In <span class="opt">(someone with their own package)</span>
+      <select data-change="addDropIn"><option value="">Choose…</option>${others.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>` : ''}
+    <div class="sh-foot"><button class="link" data-act="editOcc">Edit class</button><button class="link" data-act="openClient" data-id="${gid}">Open group</button></div>`;
+}
+
 function groupRoster(ev, S) {
-  const ids = [...(ev.attendees || []), ...(S.dropIns || []), ...slotLogs(ev.id, S.date).map((l) => l.clientId)];
+  const ids = [...regulars(ev), ...(S.dropIns || []), ...slotLogs(ev.id, S.date).map((l) => l.clientId)];
   return [...new Set(ids)].filter((id) => db.clients.has(id));
 }
 
@@ -495,8 +538,10 @@ SHEETS.event = {
     } else if (cat === 'group') {
       const gc = activeClients('group');
       who = `<label class="lbl">Class name<input type="text" data-bind="title" value="${esc(S.title || '')}" placeholder="Group Class"></label>
-        <div class="lbl">Regular attendees</div>
-        <div class="chips wrap">${gc.length ? gc.map((c) => `<button class="chip ${S.attendees.includes(c.id) ? 'on' : ''}" data-act="toggleAtt" data-id="${c.id}">${esc(c.name)}</button>`).join('') : '<span class="muted">No group clients yet — add them in Clients.</span>'}</div>`;
+        <div class="lbl">Group or people in this class</div>
+        <div class="chips wrap">${gc.length ? gc.map((c) => `<button class="chip ${S.attendees.includes(c.id) ? 'on' : ''}" data-act="toggleAtt" data-id="${c.id}">${esc(c.name)}</button>`).join('') : ''}
+          <button class="chip ${S.newGroup ? 'on' : ''}" data-act="toggleNewGroup">+ New group</button></div>
+        ${S.newGroup ? `<div class="newgroup"><div class="note">One package for the whole group. The class name above is the group’s name.</div>${membersFields({ type: 'group', members: S.members })}${packageFields(S)}</div>` : ''}`;
     } else {
       who = `<label class="lbl">Title<input type="text" data-bind="title" value="${esc(S.title || '')}" placeholder="${cat === 'work' ? 'Meeting' : 'Errand'}"></label>`;
     }
@@ -612,7 +657,7 @@ function sessionsList(cid, S) {
     }
     const l = r.log; const ev = l.eventId ? db.events.get(l.eventId) : null;
     return `<button class="h-row s-${l.status}" data-act="editLog" data-id="${l.id}"><span class="h-date">${fmtDate(l.date, { weekday: true })}<small>${ev ? fmtTime(ev.start) : 'extra'}</small></span>
-      <span class="h-mid"><span class="h-tag">${STATUS[l.status].label}</span>${l.note ? `<span class="h-note">${esc(l.note)}</span>` : ''}</span>
+      <span class="h-mid"><span class="h-tag">${STATUS[l.status].label}</span>${l.people?.length && l.status === 'attended' ? `<span class="h-note">${esc(l.people.join(', '))}</span>` : ''}${l.note ? `<span class="h-note">${esc(l.note)}</span>` : ''}</span>
       <span class="h-seq">${seqOf(l)}</span></button>`;
   }).join('') || '<div class="r-empty">Nothing in this period.</div>';
   const chip = (k, label) => (n[k] ? `<span class="hc hc-${k}"><b>${n[k]}</b> ${label}</span>` : '');
@@ -692,6 +737,7 @@ SHEETS.pkg = {
       <div class="lbl">Sessions already done</div>
       <div class="stepper"><button data-act="stepDone" data-v="-1" aria-label="One less">−</button><b>${+S.done || 0}</b><button data-act="stepDone" data-v="1" aria-label="One more">+</button>
         <span class="muted">${S.size === 'Y' ? 'so far this year' : +S.size ? `of ${S.size} · ${Math.max(+S.size - (+S.done || 0), 0)} left` : ''}</span></div>
+      ${!S.editId && !cur && looseLogs(S.clientId).length ? `<div class="note">${looseLogs(S.clientId).length} already logged in the app will be counted. Don’t include them above.</div>` : ''}
       ${note}
       ${S.err ? `<p class="err">${esc(S.err)}</p>` : ''}
       <button class="btn btn-ink btn-wide btn-lg" data-act="savePackage">${S.editId ? 'Save package' : 'Start package'}</button>
@@ -918,7 +964,6 @@ const ACT = {
       toast(`Cleared · ${esc(clientName(d.c))}`, undo); return;
     }
     const cs = clientState(d.c);
-    if (!cs.pkg && d.s !== 'resched' && !existing) { toast(`${esc(clientName(d.c))} has no active package — add one first`, null, 't-late'); return; }
     const obj = existing ? { ...existing, status: d.s, date: S.logDate }
       : { id: uid(), clientId: d.c, packageId: cs.pkg ? cs.pkg.id : null, eventId: ev.id, slotDate: S.date, date: S.logDate, status: d.s, createdAt: Date.now() };
     const undo = commit([{ put: 'logs', obj }]);
@@ -928,18 +973,57 @@ const ACT = {
     const S = topSheet().S;
     const ev = db.events.get(S.eventId);
     const roster = groupRoster(ev, S);
-    const ops = []; const skipped = [];
+    const ops = [];
     roster.forEach((cid) => {
       const existing = clientSlotLog(cid, ev.id, S.date);
       const cs = clientState(cid);
-      if (!existing && !cs.pkg) { skipped.push(clientName(cid)); return; }
       ops.push({ put: 'logs', obj: existing ? { ...existing, status: d.s, date: S.logDate }
-        : { id: uid(), clientId: cid, packageId: cs.pkg.id, eventId: ev.id, slotDate: S.date, date: S.logDate, status: d.s, createdAt: Date.now() } });
+        : { id: uid(), clientId: cid, packageId: cs.pkg ? cs.pkg.id : null, eventId: ev.id, slotDate: S.date, date: S.logDate, status: d.s, createdAt: Date.now() } });
     });
-    if (!ops.length) { toast(skipped.length ? 'No one in this class has an active package' : 'No attendees in this class', null, 't-late'); return; }
+    if (!ops.length) { toast('No people in this class yet. Tap Edit class to add the group.', null, 't-late'); return; }
     const undo = commit(ops);
     closeSheet(true);
-    toast(`${d.s === 'attended' ? '✓ All attended' : '✕ Class late-cancelled'} · ${ops.length} logged${skipped.length ? ` · skipped (no package): ${esc(skipped.join(', '))}` : ''}`, undo, `t-${d.s}`);
+    toast(`${d.s === 'attended' ? '✓ All attended' : '✕ Class late-cancelled'} · ${ops.length} logged`, undo, `t-${d.s}`);
+  },
+
+  logTeam(d) {
+    const S = topSheet().S; const ev = db.events.get(S.eventId);
+    const gid = groupRoster(ev, S)[0]; const c = db.clients.get(gid); const cs = clientState(gid);
+    const existing = clientSlotLog(gid, ev.id, S.date);
+    const people = teamPeople(S, c, existing);
+    const obj = existing ? { ...existing, status: d.s, date: S.logDate, people }
+      : { id: uid(), clientId: gid, packageId: cs.pkg ? cs.pkg.id : null, eventId: ev.id, slotDate: S.date, date: S.logDate, status: d.s, people, createdAt: Date.now() };
+    const undo = commit([{ put: 'logs', obj }]);
+    closeSheet(true); clearCache();
+    const a = clientState(gid).alert;
+    toast(`${STATUS[d.s].icon} ${STATUS[d.s].label} · ${esc(c.name)}${seqText(obj)}${a === 'one' ? ' — 1 left, remind next session' : a === 'zero' ? ' — package finished' : ''}`, undo, `t-${d.s}`);
+  },
+  removeTeamLog() {
+    const S = topSheet().S; const ev = db.events.get(S.eventId);
+    const log = clientSlotLog(groupRoster(ev, S)[0], ev.id, S.date);
+    if (log) toast('Log removed', commit([{ del: 'logs', id: log.id }]));
+  },
+  togglePerson(d) {
+    const S = topSheet().S; const ev = db.events.get(S.eventId);
+    const gid = groupRoster(ev, S)[0]; const log = clientSlotLog(gid, ev.id, S.date);
+    const cur = teamPeople(S, db.clients.get(gid), log);
+    S.people = cur.includes(d.n) ? cur.filter((x) => x !== d.n) : [...cur, d.n];
+    if (log) commit([{ put: 'logs', obj: { ...log, people: S.people } }]);
+    renderSheet();
+  },
+  addPerson() { // a new name joins the group and is marked as here
+    const S = topSheet().S; const n = (S.personName || '').trim(); if (!n) return;
+    const ev = db.events.get(S.eventId); const gid = groupRoster(ev, S)[0];
+    const c = db.clients.get(gid); const log = clientSlotLog(gid, ev.id, S.date);
+    S.people = [...new Set([...teamPeople(S, c, log), n])]; S.personName = '';
+    const ops = [{ put: 'clients', obj: { ...c, members: [...new Set([...(c.members || []), n])] } }];
+    if (log) ops.push({ put: 'logs', obj: { ...log, people: S.people } });
+    commit(ops); renderSheet();
+  },
+  makeTeam() {
+    const S = topSheet().S; const ev = db.events.get(S.eventId);
+    const names = groupRoster(ev, S).map(clientName);
+    openSheet('newClient', { name: ev.title === 'Group Class' ? '' : ev.title || '', type: 'group', members: names.length ? names : ['', '', ''], size: 0, paid: false, datePaid: today(), forEvent: ev.id });
   },
 
   /* --- booking editor --- */
@@ -953,6 +1037,7 @@ const ACT = {
     renderSheet();
   },
   toggleAtt(d) { const S = topSheet().S; S.attendees = S.attendees.includes(d.id) ? S.attendees.filter((x) => x !== d.id) : [...S.attendees, d.id]; renderSheet(); },
+  toggleNewGroup() { const S = topSheet().S; S.newGroup = !S.newGroup; if (S.newGroup && !S.members) Object.assign(S, { members: ['', '', ''], size: 0, paid: false, datePaid: today() }); renderSheet(); },
   saveEvent() { saveEvent(topSheet().S); },
   delOcc(d) {
     const S = topSheet().S; const ev = db.events.get(S.id);
@@ -971,15 +1056,21 @@ const ACT = {
   newClient() { openSheet('newClient', { name: '', type: 'pt', members: ['', '', ''], size: 0, paid: false, datePaid: today() }); },
   addMember() { const S = topSheet().S; S.members = [...(S.members || []), '']; renderSheet(); const ins = document.querySelectorAll('[data-member]'); ins[ins.length - 1]?.focus(); },
   rmMember(d) { const S = topSheet().S; S.members = S.members.filter((_, i) => i !== +d.i); renderSheet(); },
-  setField(d) { const S = topSheet().S; S[d.k] = d.k === 'paid' ? !!d.v : d.k === 'size' && d.v === 'Y' ? 'Y' : d.k === 'size' ? (+S.size === +d.v && topSheet().kind === 'newClient' ? 0 : +d.v) : d.v; renderSheet(); },
+  setField(d) { const S = topSheet().S; S[d.k] = d.k === 'paid' ? !!d.v : d.k === 'size' && d.v === 'Y' ? 'Y' : d.k === 'size' ? (+S.size === +d.v && topSheet().kind !== 'pkg' ? 0 : +d.v) : d.v; renderSheet(); },
   saveClient() {
     const S = topSheet().S;
     if (!S.name.trim()) { S.err = 'Enter a name.'; renderSheet(); return; }
     const c = { id: uid(), name: S.name.trim(), type: S.type, active: true, color: nextColor(all('clients')), createdAt: Date.now() };
     if (S.type === 'group') c.members = cleanMembers(S);
     const ops = [{ put: 'clients', obj: c }];
-    if (+S.size) ops.push({ put: 'packages', obj: newPkg(c.id, S) });
+    if (S.size) ops.push({ put: 'packages', obj: newPkg(c.id, S) });
+    if (S.forEvent) { // same class on its other days moves to the group too
+      const src = db.events.get(S.forEvent); const key = (e) => `${e.title}|${[...(e.attendees || [])].sort().join()}`;
+      all('events').filter((e) => e.category === 'group' && key(e) === key(src))
+        .forEach((e) => ops.push({ put: 'events', obj: { ...e, title: c.name, attendees: [c.id] } }));
+    }
     const undo = commit(ops);
+    if (S.forEvent) { closeSheet(); toast(`${esc(c.name)} is now one group`, undo); return; }
     ui.sheets.pop(); openSheet('client', { id: c.id });
     toast(`Added ${esc(c.name)}`, undo);
   },
@@ -1033,7 +1124,10 @@ const ACT = {
       ops = [];
       const cur = activePackage(S.clientId);
       if (cur) ops.push({ put: 'packages', obj: { ...cur, status: 'archived', archivedAt: today() } });
-      ops.push({ put: 'packages', obj: { ...newPkg(S.clientId, S), usedBefore: +S.done || 0 } });
+      const pk = { ...newPkg(S.clientId, S), usedBefore: +S.done || 0 };
+      ops.push({ put: 'packages', obj: pk });
+      // Group sessions logged before the package was entered count on it.
+      if (!cur) looseLogs(S.clientId).forEach((l) => ops.push({ put: 'logs', obj: { ...l, packageId: pk.id } }));
     }
     const undo = commit(ops);
     closeSheet();
@@ -1073,7 +1167,7 @@ const ACT = {
   quickLog(d) {
     const S = topSheet().S; const cid = S.id;
     const cs = clientState(cid);
-    if (!cs.pkg && STATUS[d.s].deducts) { toast(`${esc(clientName(cid))} has no active package — add one first`, null, 't-late'); return; }
+    if (!cs.pkg && STATUS[d.s].deducts && db.clients.get(cid)?.type !== 'group') { toast(`${esc(clientName(cid))} has no active package — add one first`, null, 't-late'); return; }
     const obj = { id: uid(), clientId: cid, packageId: cs.pkg ? cs.pkg.id : null, eventId: d.e, slotDate: d.d, date: d.d, status: d.s, createdAt: Date.now() };
     const undo = commit([{ put: 'logs', obj }]);
     clearCache();
@@ -1112,6 +1206,7 @@ const ACT = {
   siReset() { const { e } = siVals(); if (!e) { sync.error = 'Type your email first, then tap "Forgot password?"'; render(); return; } auth.reset(e); },
 };
 
+const looseLogs = (cid) => (db.clients.get(cid)?.type === 'group' ? all('logs').filter((l) => l.clientId === cid && !l.packageId) : []);
 const packName = (p) => (p.yearly ? 'Yearly' : `${p.size} Pack`);
 const ofSize = (p) => (p.yearly ? '' : ` of ${p.size}`);
 
@@ -1139,14 +1234,24 @@ function saveEvent(S) {
     }
     if (!clientId) { S.err = 'Choose a client.'; renderSheet(); return; }
   }
+  let attendees = S.attendees; let title = (S.title || '').trim();
   const useDays = S.recurring && !(S.id && S.scope === 'one');
   if (useDays && !S.days.length) { S.err = 'Pick at least one day.'; renderSheet(); return; }
   if (!useDays && !S.date) { S.err = 'Pick a date.'; renderSheet(); return; }
+  if (S.category === 'group' && S.newGroup) {
+    if (!title) { S.err = 'Type the group’s name.'; renderSheet(); return; }
+    if (activeClients('group').some((c) => c.name.trim().toLowerCase() === title.toLowerCase())) { S.err = 'That group already exists. Pick it from the list.'; renderSheet(); return; }
+    const g = { id: uid(), name: title, type: 'group', active: true, members: cleanMembers({ type: 'group', members: S.members }), color: nextColor(all('clients')), createdAt: Date.now() };
+    ops.push({ put: 'clients', obj: g });
+    if (S.size) ops.push({ put: 'packages', obj: newPkg(g.id, { ...S, type: 'group', startDate: S.size === 'Y' ? S.startDate : undefined }) });
+    attendees = [g.id];
+  }
+  if (S.category === 'group' && !title && attendees.length === 1) title = clientName(attendees[0]);
   const base = {
     category: S.category, start: +S.start, duration: +S.duration,
-    title: S.category === 'pt' ? '' : (S.title || '').trim() || (S.category === 'group' ? 'Group Class' : S.category === 'work' ? 'Meeting' : 'Personal'),
+    title: S.category === 'pt' ? '' : title || (S.category === 'group' ? 'Group Class' : S.category === 'work' ? 'Meeting' : 'Personal'),
     clientId: S.category === 'pt' ? clientId : null,
-    attendees: S.category === 'group' ? S.attendees : [],
+    attendees: S.category === 'group' ? attendees : [],
     note: (S.note || '').trim(),
   };
   const t = today();

@@ -104,8 +104,24 @@ export function eventsOn(date) {
   return memo(`on:${date}`, () => all('events').filter((e) => occursOn(e, date)).sort((a, b) => a.start - b.start));
 }
 
-/** Clients who normally attend this event. */
-export const regulars = (ev) => (ev.category === 'pt' ? (ev.clientId ? [ev.clientId] : []) : ev.attendees || []);
+const norm = (x) => String(x || '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+/** The group (one shared package) a class belongs to, matched by the class name. */
+export function teamOf(ev) {
+  if (ev.category !== 'group' || !norm(ev.title)) return null;
+  return activeClients('group').find((c) => norm(c.name) === norm(ev.title)) || null;
+}
+
+/** Who is charged for this event. A class named after a group is charged to that group, once. */
+export function regulars(ev) {
+  if (ev.category === 'pt') return ev.clientId ? [ev.clientId] : [];
+  const att = ev.attendees || [];
+  const team = teamOf(ev);
+  if (!team) return att;
+  const people = (team.members || []).map(norm);
+  // Guests who pay with their own package stay on the list.
+  return [team.id, ...att.filter((id) => id !== team.id && activePackage(id) && !people.includes(norm(clientName(id))))];
+}
 
 /**
  * State of one occurrence:
